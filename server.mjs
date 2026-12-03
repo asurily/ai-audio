@@ -264,7 +264,7 @@ export function createAppServer({ apiKey = process.env.VIDEO_API_KEY, baseUrl = 
           const body = await readJson(req);
           const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
           const model = typeof body.model === 'string' ? body.model.trim() : '';
-          if (!prompt || prompt.length > 5000) return sendJson(res, 400, { error: '请输入 1–5000 字的画面描述。' });
+          if (!prompt || prompt.length > 10000) return sendJson(res, 400, { error: '请输入 1–10000 字的画面描述。' });
           if (!model || model.length > 120) return sendJson(res, 400, { error: '请输入有效的模型 ID。' });
           const assets = normalizeAssets(body.assets, model);
           const hasFrames = assets.some((asset) => asset.role === 'first_frame' || asset.role === 'last_frame');
