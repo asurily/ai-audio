@@ -1,3 +1,5 @@
+import { maxVideoDuration, scriptModels } from './studio-shared.js';
+import { buildScriptMessages, parseScriptResponse } from './script-service.mjs';
 import { createServer } from 'node:http';
 import { readFile, existsSync } from 'node:fs';
 import { mkdir, readFile as readFileAsync, rename, writeFile } from 'node:fs/promises';
@@ -9,6 +11,10 @@ const root = dirname(fileURLToPath(import.meta.url));
 if (existsSync(join(root, '.env'))) process.loadEnvFile(join(root, '.env'));
 
 const assets = new Map([
+  ['/scripts', ['scripts.html', 'text/html; charset=utf-8']],
+  ['/scripts.js', ['scripts.js', 'text/javascript; charset=utf-8']],
+  ['/scripts.css', ['scripts.css', 'text/css; charset=utf-8']],
+  ['/studio-shared.js', ['studio-shared.js', 'text/javascript; charset=utf-8']],
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
@@ -255,6 +261,20 @@ export function createAppServer({ apiKey = process.env.VIDEO_API_KEY, baseUrl = 
         return sendJson(res, 200, { items, total: items.length });
       }
 
+      if (req.method === 'POST' && url.pathname === '/api/scripts') {
+        if (!apiKey || apiKey === '替换为你的APIKEY') return sendJson(res, 503, { error: '尚未配置 VIDEO_API_KEY。' });
+        const body = await readJson(req);
+        if (!scriptModels.includes(body.model)) return sendJson(res, 400, { error: '请选择支持的脚本模型。' });
+        const messages = buildScriptMessages(body);
+        const response = await callApi('/v1/chat/completions', {
+          method: 'POST', signal: AbortSignal.timeout(180_000),
+          body: JSON.stringify({ model: body.model, messages, stream: false }),
+        });
+        const data = await response.json();
+        const script = parseScriptResponse(data?.choices?.[0]?.message?.content, body.duration);
+        return sendJson(res, 200, { ...script, videoModel: body.videoModel, duration: body.duration });
+      }
+
       if (url.pathname.startsWith('/api/videos')) {
         if (!apiKey || apiKey === '替换为你的APIKEY') {
           return sendJson(res, 503, { error: '尚未配置 VIDEO_API_KEY，请在 .env 中填写后重启服务。' });
@@ -283,7 +303,7 @@ export function createAppServer({ apiKey = process.env.VIDEO_API_KEY, baseUrl = 
           const acceptedResolutions = modelResolutions[model] || allowedResolutions;
           if (resolution && !acceptedResolutions.has(resolution)) return sendJson(res, 400, { error: `${model} 不支持分辨率 ${resolution}，可用值：${[...acceptedResolutions].join('、')}。` });
           const duration = Number(body.duration);
-          const maxDuration = model === 'Doubao-Seedance-2.5' ? 30 : 15;
+          const maxDuration = maxVideoDuration(model);
           const minDuration = modelMinDuration[model] || 1;
           if (!Number.isInteger(duration) || duration < minDuration || duration > maxDuration) return sendJson(res, 400, { error: `${model} 的视频时长必须是 ${minDuration}–${maxDuration} 秒的整数。` });
           if (body.generateAudio != null && typeof body.generateAudio !== 'boolean') return sendJson(res, 400, { error: '音频选项格式不正确。' });

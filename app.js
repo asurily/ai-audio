@@ -1,3 +1,4 @@
+import { videoModels, maxVideoDuration, loadTemplates, resolveTemplateMentions as expandTemplates } from './studio-shared.js';
 const $ = (id) => document.getElementById(id);
 const form = $('createForm');
 const promptInput = $('prompt');
@@ -23,13 +24,6 @@ const examples = [
   '一只橘猫坐在洒满阳光的窗台上，微风轻轻吹动白色窗帘。镜头从远处缓慢推近，柔和暖色调，细腻真实的毛发质感。',
 ];
 let exampleIndex = 0;
-
-function loadTemplates() {
-  try {
-    const value = JSON.parse(localStorage.getItem('subjectTemplates') || '[]');
-    return Array.isArray(value) ? value.filter((item) => item && typeof item.name === 'string' && typeof item.description === 'string') : [];
-  } catch { return []; }
-}
 
 function persistTemplates() {
   localStorage.setItem('subjectTemplates', JSON.stringify(templates));
@@ -101,16 +95,7 @@ function showTemplateError(text) {
   $('templateError').classList.remove('hidden');
 }
 
-function resolveTemplateMentions(text) {
-  let resolved = text;
-  [...templates].sort((a, b) => b.name.length - a.name.length).forEach((template) => {
-    const escaped = template.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const pattern = new RegExp(`@${escaped}(?![\\p{L}\\p{N}_-])`, 'gu');
-    const instruction = `[固定主体模板 @${template.name}：在所有镜头中保持该主体的身份、脸部特征、发型、服装和配色一致。${template.description}]`;
-    resolved = resolved.replace(pattern, instruction);
-  });
-  return resolved;
-}
+function resolveTemplateMentions(text) { return expandTemplates(text, templates); }
 
 function updateMentionMenu() {
   const cursor = promptInput.selectionStart;
@@ -318,7 +303,7 @@ function updateDuration() {
   $('durationDecrease').disabled = value <= min;
 }
 function updateDurationLimit() {
-  const max = modelSelect.value === 'Doubao-Seedance-2.5' ? 30 : 15;
+  const max = maxVideoDuration(modelSelect.value === 'custom' ? customModel.value.trim() : modelSelect.value);
   $('duration').max = String(max);
   if (Number($('duration').value) > max) $('duration').value = String(max);
   $('maxDurationLabel').textContent = `最长 ${max} 秒`;
@@ -494,6 +479,7 @@ modelSelect.addEventListener('change', () => {
   updateDurationLimit();
 });
 customModel.addEventListener('input', () => {
+  updateDurationLimit();
   updateResolutionField(customModel.value.trim());
   renderAssetArea(customModel.value.trim());
 });
@@ -509,6 +495,7 @@ $('retryButton').addEventListener('click', () => {
 });
 
 async function initialize() {
+  modelSelect.replaceChildren(...videoModels.map((model) => new Option(model, model)), new Option('填写其他模型 ID…', 'custom'));
   renderTemplates();
   try {
     const { configured } = await api('/api/config');
@@ -523,6 +510,19 @@ async function initialize() {
   updateDurationLimit();
   updateResolutionField(modelSelect.value);
   renderAssetArea(modelSelect.value);
+  try {
+    const draft = JSON.parse(sessionStorage.getItem('scriptVideoDraft') || 'null');
+    if (draft && typeof draft.prompt === 'string' && typeof draft.model === 'string') {
+      modelSelect.value = videoModels.includes(draft.model) ? draft.model : 'custom';
+      customModel.value = draft.model;
+      modelSelect.dispatchEvent(new Event('change'));
+      promptInput.value = draft.prompt;
+      promptInput.dispatchEvent(new Event('input'));
+      $('duration').value = String(Math.min(maxVideoDuration(draft.model), Number(draft.duration) || 15));
+      updateDuration();
+      sessionStorage.removeItem('scriptVideoDraft');
+    }
+  } catch { showMessage('脚本草稿读取失败，请返回脚本页重新使用。'); }
   let savedId = sessionStorage.getItem('videoTaskId');
   const savedTask = sessionStorage.getItem('videoTask');
   if (savedTask) {

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>脚本生成 · 映刻</title><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/scripts.css"><script type="module" src="/scripts.js"></script></head>
+<body><div class="app-shell">    <aside class="sidebar">
+      <a class="brand" href="/" aria-label="映刻首页">
+        <span class="brand-mark"><span></span><span></span><span></span></span>
+        <span>映刻<span class="brand-dot">.</span></span>
+      </a>
+      <div class="sidebar-group-label">创作空间</div>
+      <nav aria-label="主导航">
+        <a class="nav-item secondary" href="/">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m9 6 9 6-9 6V6Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><rect x="2.5" y="2.5" width="19" height="19" rx="5" stroke="currentColor" stroke-width="1.5"/></svg>
+          视频生成
+          
+        </a>
+        <a class="nav-item active" href="/scripts" aria-current="page"><span aria-hidden="true">✎</span> 脚本生成</a>
+        <a class="nav-item secondary" href="/admin">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.5"/><rect x="14" y="3" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.5"/><rect x="3" y="14" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.5"/><rect x="14" y="14" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.5"/></svg>
+          任务管理
+        </a>
+      </nav>
+      <div class="sidebar-spacer"></div>
+      <div class="sidebar-bottom">
+        <span class="status-dot" id="configDot"></span>
+        <span id="configText">正在检查服务</span>
+      </div>
+    </aside>
+
+
+<main class="main"><header class="topbar"><div class="crumbs"><span>创作空间</span><span class="slash">/</span><strong>脚本生成</strong></div><a href="/">视频生成 ↗</a></header>
+<div class="workspace"><section class="intro"><div class="eyebrow"><span class="eyebrow-line"></span> 从一个想法，到每一个镜头</div><h1>先写故事，<em>再让画面发生。</em></h1><p>描述想拍的画面，拆解镜头与运镜，通过多轮讨论打磨脚本。</p></section>
+<div class="script-grid"><section class="creator-panel"><div class="section-heading"><div><span class="section-index">01 / DIRECT</span><h2>导演工作台</h2></div><button type="button" class="quiet-button" id="newDiscussion">新讨论 ＋</button></div>
+<form id="scriptForm">
+<div class="field"><label for="scriptModel">脚本生成模型</label><div class="select-wrap"><select id="scriptModel"></select></div></div>
+<div class="field"><label for="videoModel">目标视频模型</label><div class="select-wrap"><select id="videoModel"></select></div><input class="custom-model hidden" id="customVideoModel" maxlength="120" placeholder="输入目标模型 ID" aria-label="自定义目标视频模型"></div>
+<div class="field"><label for="scriptDuration">脚本总时长 <span id="durationHint"></span></label><input id="scriptDuration" type="number" min="5" max="30" value="30" required><p class="form-note">默认按模型最长时长编排，也可以缩短。</p></div>
+<div class="template-area"><div class="template-toolbar"><div><strong>视频生成中的主体模板</strong><span>点击引用，保持各镜头的主体一致</span></div></div><div class="template-list" id="scriptTemplates"></div></div>
+<div class="form-divider"></div><label class="composer-label" for="scriptInput">画面描述 / 本轮修改要求</label><div class="prompt-wrap"><textarea id="scriptInput" maxlength="6000" required placeholder="例如：一个雨夜，@小雅 走进街角书店，发现一本会发光的书。悬疑电影风格，从街道远景逐渐推近人物…"></textarea></div>
+<button class="generate-button" id="sendScript" type="submit">✦ 生成分镜脚本 ↗</button><p id="requestStatus" class="form-note" role="status">可继续提出修改要求，AI 会结合完整讨论更新脚本。</p><div class="message hidden" id="scriptError" role="alert"></div>
+</form><div class="discussion" id="discussion" aria-label="讨论记录"></div></section>
+<section class="result-panel script-result"><div class="section-heading"><div><span class="section-index">02 / STORYBOARD</span><h2>分镜脚本</h2></div><span class="preview-indicator" id="scriptBadge">等待灵感</span></div>
+<div id="scriptEmpty" class="script-empty"><span>✎</span><h3>故事从这里展开</h3><p>每一个镜头，都有明确的画面、时间与运动。</p><div>画面构图 · 镜头运动 · 声音设计 · 转场衔接</div></div>
+<div id="scriptOutput" class="hidden"><h3 id="scriptTitle"></h3><p id="scriptStyle"></p><p id="scriptSpecs"></p><div id="shotList"></div><div class="script-actions"><button class="quiet-button" id="copyScript" type="button">复制完整脚本</button><button class="quiet-button" id="useScript" type="button">用于视频生成 ↗</button></div></div>
+</section></div><footer class="page-footer"><span>映刻 · 让每一个想法都有画面</span><span>POWERED BY AI</span></footer></div></main></div></body></html>
