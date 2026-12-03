@@ -67,3 +67,17 @@ test('脚本接口缺少密钥时禁止请求', async (t) => {
   t.after(() => new Promise((resolve) => app.close(resolve)));
   assert.equal((await fetch(`http://127.0.0.1:${app.address().port}/api/scripts`, { method: 'POST', body: JSON.stringify(request) })).status, 503);
 });
+
+test('台词结构保留到输出，台词不再混入环境音', () => {
+  const value = script();
+  value.shots[0].speech = [{ speaker: '旁白', text: '雨夜的故事从这里开始。' }];
+  value.shots[1].speech = [];
+  const result = parseScriptResponse(JSON.stringify(value), 15);
+  assert.deepEqual(result.shots[0].speech, value.shots[0].speech);
+  assert.equal(result.prompt.split('雨夜的故事从这里开始。').length - 1, 1);
+  assert.match(result.prompt, /环境音 \/ 音乐：雨声/);
+  assert.match(result.prompt, /无新增台词（不重新起读）/);
+  assert.equal(result.review.issues.length, 0);
+  value.shots[0].speech = [{ speaker: '旁白', text: '' }];
+  assert.throws(() => parseScriptResponse(JSON.stringify(value), 15), /台词格式/);
+});

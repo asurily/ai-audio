@@ -1,5 +1,5 @@
 import { maxVideoDuration, scriptModels } from './studio-shared.js';
-import { buildScriptMessages, parseScriptResponse } from './script-service.mjs';
+import { buildScriptMessages, parseScriptResponse, buildReviewMessages, parseReviewResponse } from './script-service.mjs';
 import { createServer } from 'node:http';
 import { readFile, existsSync } from 'node:fs';
 import { mkdir, readFile as readFileAsync, rename, writeFile } from 'node:fs/promises';
@@ -12,6 +12,7 @@ if (existsSync(join(root, '.env'))) process.loadEnvFile(join(root, '.env'));
 
 const assets = new Map([
   ['/scripts', ['scripts.html', 'text/html; charset=utf-8']],
+  ['/script-review.js', ['script-review.js', 'text/javascript; charset=utf-8']],
   ['/scripts.js', ['scripts.js', 'text/javascript; charset=utf-8']],
   ['/scripts.css', ['scripts.css', 'text/css; charset=utf-8']],
   ['/studio-shared.js', ['studio-shared.js', 'text/javascript; charset=utf-8']],
@@ -259,6 +260,22 @@ export function createAppServer({ apiKey = process.env.VIDEO_API_KEY, baseUrl = 
               : null,
           }));
         return sendJson(res, 200, { items, total: items.length });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/scripts/review') {
+        if (!apiKey || apiKey === '替换为你的APIKEY') return sendJson(res, 503, { error: '尚未配置 VIDEO_API_KEY。' });
+        const body = await readJson(req);
+        if (!body || !scriptModels.includes(body.model)) return sendJson(res, 400, { error: '请选择支持的脚本模型。' });
+        if (!Number.isInteger(body.duration) || body.duration < 5 || body.duration > 30 || !body.script) return sendJson(res, 400, { error: '请提供有效的完整脚本和时长。' });
+        let script;
+        try { script = parseScriptResponse(JSON.stringify({ ...body.script, reply: '复核脚本' }), body.duration); }
+        catch (error) { return sendJson(res, 400, { error: error.message }); }
+        const response = await callApi('/v1/chat/completions', {
+          method: 'POST', signal: AbortSignal.timeout(180_000),
+          body: JSON.stringify({ model: body.model, messages: buildReviewMessages(script), stream: false }),
+        });
+        const data = await response.json();
+        return sendJson(res, 200, parseReviewResponse(data?.choices?.[0]?.message?.content, script.shots.length));
       }
 
       if (req.method === 'POST' && url.pathname === '/api/scripts') {

@@ -1,8 +1,10 @@
+import { reviewScript } from './script-review.js';
 import { videoModels, scriptModels, maxVideoDuration, loadTemplates, resolveTemplateMentions } from './studio-shared.js';
 const $ = (id) => document.getElementById(id);
 let history = [];
 let latest = null;
 let busy = false;
+let reviewing = false;
 const storageKey = 'scriptDiscussion';
 const targetModel = () => $('videoModel').value === 'custom' ? $('customVideoModel').value.trim() : $('videoModel').value;
 const errorMessage = (text = '') => { $('scriptError').textContent = text; $('scriptError').classList.toggle('hidden', !text); };
@@ -49,7 +51,7 @@ function render() {
   $('scriptEmpty').classList.toggle('hidden', Boolean(latest));
   $('scriptOutput').classList.toggle('hidden', !latest);
   $('scriptBadge').textContent = latest ? `${latest.duration} 秒 · ${latest.shots.length} 个镜头` : '等待灵感';
-  $('sendScript').textContent = busy ? '正在编排镜头…' : history.length ? '✦ 继续讨论并更新脚本 ↗' : '✦ 生成分镜脚本 ↗';
+  $('sendScript').textContent = busy ? (reviewing ? '正在复核脚本…' : '正在编排镜头…') : history.length ? '✦ 继续讨论并更新脚本 ↗' : '✦ 生成分镜脚本 ↗';
   if (!latest) return;
   $('scriptTitle').textContent = latest.title;
   $('scriptStyle').textContent = latest.style;
@@ -57,21 +59,70 @@ function render() {
   $('shotList').replaceChildren();
   latest.shots.forEach((shot, i) => {
     const card = document.createElement('article'); card.className = 'shot';
+    card.id = `shot-${i + 1}`;
     const heading = document.createElement('h4'); heading.textContent = `镜头 ${String(i + 1).padStart(2, '0')}`;
     const time = document.createElement('span'); time.textContent = `${shot.start}–${shot.end} 秒 / ${shot.duration} 秒`; heading.append(time);
     const list = document.createElement('dl');
-    for (const [label, value] of [['画面', shot.scene], ['运镜', shot.camera], ['声音', shot.audio], ['转场', shot.transition]]) {
+    for (const [label, value] of [['画面', shot.scene], ['运镜', shot.camera], [Array.isArray(shot.speech) ? '音效' : '声音', shot.audio], ...(Array.isArray(shot.speech) ? [['台词', shot.speech.length ? shot.speech.map((line) => `${line.speaker}：${line.text}`).join('\n') : '无新增台词（不重新起读）']] : []), ['转场', shot.transition]]) {
       const dt = document.createElement('dt'); dt.textContent = label;
       const dd = document.createElement('dd'); dd.textContent = value;
       list.append(dt, dd);
     }
     card.append(heading, list); $('shotList').append(card);
   });
+  renderReview();
 }
+function allReviewIssues() { return [...reviewScript(latest).issues, ...(latest.aiReview?.issues || [])]; }
+function renderReview() {
+  const report = reviewScript(latest);
+  const issues = allReviewIssues();
+  $('reviewStatus').textContent = reviewing ? 'AI 正在复核当前脚本…' : `自动检查：${report.issues.length ? `${report.issues.length} 项待核对` : '未发现规则可识别的问题'}。${latest.aiReview ? ` AI 复核（${latest.aiReview.model}）：${latest.aiReview.summary}` : '尚未进行 AI 复核。'}`;
+  $('reviewIssues').replaceChildren();
+  for (const issue of issues) {
+    const item = document.createElement('article'); item.className = `review-issue ${issue.severity}`;
+    const title = document.createElement('strong'); title.textContent = `${issue.code === 'ai_review' ? 'AI 复核' : '自动检查'} · ${issue.message}`;
+    const refs = document.createElement('div'); refs.className = 'review-refs';
+    for (const number of issue.shots) {
+      const link = document.createElement('a'); link.href = `#shot-${number}`; link.textContent = `镜头 ${number} ↗`; refs.append(link);
+      document.getElementById(`shot-${number}`)?.classList.add('shot-flagged');
+    }
+    const evidence = document.createElement('p'); evidence.textContent = issue.evidence;
+    const suggestion = document.createElement('p'); suggestion.textContent = `建议：${issue.suggestion}`;
+    item.append(title, refs, evidence, suggestion); $('reviewIssues').append(item);
+  }
+  $('fixReview').classList.toggle('hidden', !issues.length);
+  $('reviewScript').disabled = busy;
+  $('fixReview').disabled = busy;
+}
+$('reviewScript').addEventListener('click', async () => {
+  if (busy || !latest) return;
+  const original = latest;
+  const model = $('scriptModel').value;
+  errorMessage(); reviewing = true; setBusy(true);
+  try {
+    const response = await fetch('/api/scripts/review', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model, duration: original.duration, script: { title: original.title, style: original.style, shots: original.shots } }), signal: AbortSignal.timeout(190000) });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'AI 复核失败。');
+    original.aiReview = { ...result, model }; persist();
+  } catch (error) { errorMessage(`本次 AI 复核未完成，脚本保持不变。${error.message}`); }
+  finally { reviewing = false; setBusy(false); }
+});
+$('fixReview').addEventListener('click', () => {
+  if (busy || !latest) return;
+  if (history.length >= 40) return errorMessage('讨论轮数已满，请复制脚本后开启新讨论进行修正。');
+  if ($('scriptInput').value.trim()) return errorMessage('请先发送或清空当前修改要求，再按自检修正。');
+  // Repair the exact displayed version, including when settings have since changed.
+  $('videoModel').value = videoModels.includes(latest.videoModel) ? latest.videoModel : 'custom';
+  $('customVideoModel').value = latest.videoModel;
+  durationLimit(); $('scriptDuration').value = latest.duration;
+  const issues = allReviewIssues().slice(0, 15).map(({ shots, message, suggestion }) => `镜头 ${shots.join('、')}：${message.slice(0, 150)} ${suggestion.slice(0, 150)}`).join('\n');
+  $('scriptInput').value = `请按以下自检结果修正上一版完整脚本，保持 ${latest.duration} 秒总时长和主体、故事不变。将所有要读出的内容放进独立台词字段，环境音与音乐单独描述；消除非刻意的重复朗读，并核对各镜头语速。\n${issues}`;
+  persist(); $('scriptForm').requestSubmit();
+});
 function setBusy(value) {
   busy = value;
-  for (const id of ['sendScript', 'newDiscussion', 'scriptModel', 'videoModel', 'customVideoModel', 'scriptDuration', 'scriptInput', 'useScript']) $(id).disabled = value;
-  $('requestStatus').textContent = value ? '正在生成完整分镜，可能需要几分钟…' : '可继续提出修改要求，AI 会结合完整讨论更新脚本。';
+  for (const id of ['sendScript', 'newDiscussion', 'scriptModel', 'videoModel', 'customVideoModel', 'scriptDuration', 'scriptInput', 'useScript', 'copyScript', 'reviewScript', 'fixReview']) $(id).disabled = value;
+  $('requestStatus').textContent = value ? (reviewing ? '正在复核脚本的台词与声音设计…' : '正在生成完整分镜，可能需要几分钟…') : '可继续提出修改要求，AI 会结合完整讨论更新脚本。';
   $('scriptOutput').setAttribute('aria-busy', String(value));
   render();
 }
