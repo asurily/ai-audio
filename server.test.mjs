@@ -83,8 +83,15 @@ test('创建任务、查询状态并代理下载视频', async () => {
   }
 });
 
-test('未配置密钥时返回清晰提示', async () => {
-  const app = createTestApp({ apiKey: '' });
+test('未配置密钥时返回清晰提示', async t => {
+  const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'unconfigured-video-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const providerFile = join(dir, 'providers.json');
+  await writeFile(providerFile, JSON.stringify({ qianwen: { apiKey: '' }, aliyun: { apiKey: '' }, deepseek: { apiKey: 'script-only' } }));
+  const app = createTestApp({ apiKey: '', providerFile });
   const url = await listen(app);
   try {
     const config = await fetch(`${url}/api/config`);
@@ -331,4 +338,163 @@ test('素材规则校验：混用、仅音频、H3-Max 参考均拒绝', async (
   } finally {
     await close(app);
   }
+});
+
+test('千问配置持久化后可用旧模型 ID 生成、查询并下载 HappyWan 视频', async (t) => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'happywan-test-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const endpoint = 'https://maas.qianwenaiapi.com';
+  const videoUrl = 'https://cdn.example/video.mp4';
+  const options = {
+    providerFile: join(dir, 'providers.json'), apiKey: '', taskStore: createMemoryTaskStore(),
+    async fetchImpl(url, init) {
+      if (url === videoUrl) {
+        assert.deepEqual(init.headers, { Range: 'bytes=0-1' });
+        return new Response('ok', { status: 206, headers: { 'Content-Range': 'bytes 0-1/2' } });
+      }
+      assert.equal(init.headers.Authorization, 'Bearer mock-key');
+      if (init.method === 'POST') {
+        assert.equal(url, endpoint + '/api/v1/services/aigc/video-generation/video-synthesis');
+        assert.equal(init.headers['X-DashScope-Async'], 'enable');
+        assert.deepEqual(JSON.parse(init.body), {
+          model: 'happywan', input: { prompt: '测试', media: [{ type: 'first_frame', url: 'https://example.org/start.jpg' }] },
+          parameters: { reference_task_type: 'auto', resolution: '1080P', duration: 45, ratio: 'adaptive', audio: false },
+        });
+        return Response.json({ output: { task_id: 'abc', task_status: 'PENDING' } });
+      }
+      assert.equal(url, endpoint + '/api/v1/tasks/abc');
+      return Response.json({ output: { task_id: 'abc', task_status: 'SUCCEEDED', video_url: videoUrl } });
+    },
+  };
+  const setup = createAppServer(options);
+  const base = await listen(setup);
+  try {
+    for (const apiKey of ['mock-key', '']) {
+      const saved = await fetch(base + '/api/providers/qianwen', {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ baseUrl: endpoint, apiKey }),
+      });
+      assert.deepEqual(await saved.json(), { configured: true });
+    }
+  } finally { await close(setup); }
+  const app = createAppServer(options);
+  t.after(() => close(app));
+  const url = await listen(app);
+  const providers = await (await fetch(url + '/api/providers')).json();
+  assert.ok(!providers.items.some(item => item.id === 'aliyun'));
+  assert.deepEqual(providers.items.find(item => item.id === 'qianwen'), { id: 'qianwen', configured: true, baseUrl: endpoint });
+  const created = await fetch(url + '/api/videos', {
+    method: 'POST', body: JSON.stringify({ model: 'happywan', prompt: '测试', duration: 45, ratio: 'adaptive',
+      resolution: '1080P', generateAudio: false, assets: [{ role: 'first_frame', url: 'https://example.org/start.jpg' }] }),
+  });
+  assert.deepEqual(await created.json(), { id: 'qianwen_YWJj', status: 'pending', error: '' });
+  const admin = await (await fetch(url + '/api/admin/videos?refresh=1')).json();
+  assert.equal(admin.items[0].status, 'succeeded');
+  const download = await fetch(url + admin.items[0].downloadUrl, { headers: { Range: 'bytes=0-1' } });
+  assert.equal(download.status, 206);
+  assert.equal(await download.text(), 'ok');
+});
+
+test('新增并编辑服务商和模型，使用登记的地址、密钥和模型处理任务', async (t) => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'model-catalog-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const calls = [];
+  const app = createAppServer({ apiKey: '', taskStore: createMemoryTaskStore(), providerFile: join(dir, 'registry.json'),
+    async fetchImpl(url, init) {
+      calls.push({ url, token: init.headers.Authorization, model: init.body && JSON.parse(init.body).model });
+      if (url.endsWith('/chat/completions')) return Response.json({ choices: [{ message: { content: '{}' } }] });
+      if (url.endsWith('/content')) return new Response('video');
+      return Response.json({ id: 'task1', status: init.method === 'POST' ? 'queued' : 'succeeded' });
+    },
+  });
+  const url = await listen(app);
+  t.after(() => close(app));
+  const send = async (path, method, body, status) => {
+    const response = await fetch(url + path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    assert.equal(response.status, status);
+    return response.json();
+  };
+  const service = await send('/api/providers', 'POST', { name: '新服务', protocol: 'ait', baseUrl: 'https://mock.example', apiKey: 'new-key' }, 201);
+  const path = '/api/providers/' + service.id;
+  await send(path, 'PUT', { name: '制作团队', baseUrl: 'https://mock.example/studio' }, 200);
+  await send(path, 'PUT', { baseUrl: 'https://elsewhere.example' }, 400);
+  const model = await send(path + '/models', 'POST', { model: 'MiniMax-H3', type: 'video' }, 201);
+  await send(path + '/models', 'POST', { model: 'MiniMax-H3', type: 'video' }, 409);
+  await send(path + '/models/' + model.id, 'PUT', { model: 'video-v2', name: '制作视频', type: 'video' }, 200);
+  const chat = await send(path + '/models', 'POST', { model: 'chat-v2', type: 'script' }, 201);
+  const catalog = (await (await fetch(url + '/api/catalog')).json()).items;
+  const saved = catalog.find(item => item.id === service.id);
+  assert.equal(saved.name, '制作团队');
+  assert.equal(saved.models.find(item => item.id === model.id).name, '制作视频');
+  assert.equal(saved.apiKey, undefined);
+  const task = await send('/api/videos', 'POST', { model: model.id, prompt: '画面', duration: 8, ratio: '16:9' }, 200);
+  const poll = await fetch(url + '/api/videos/' + task.id);
+  assert.equal((await poll.json()).status, 'succeeded');
+  const video = await fetch(url + '/api/videos/' + task.id + '/content');
+  assert.equal(await video.text(), 'video');
+  await send('/api/scripts', 'POST', { model: chat.id, videoModel: model.id, duration: 8, messages: [{ role: 'user', content: '场景' }] }, 502);
+  assert.deepEqual(calls.map(call => call.url), ['/v1/videos', '/v1/videos/task1', '/v1/videos/task1/content', '/v1/chat/completions'].map(path => 'https://mock.example/studio' + path));
+  assert.equal(calls[0].model, 'video-v2');
+  assert.equal(calls[3].model, 'chat-v2');
+  assert.ok(calls.every(call => call.token === 'Bearer new-key'));
+});
+
+test('千问 HappyWan Prime 按任务模式提交，按上游 ID 查询并读取输出时长', async t => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'qianwen-video-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const calls = [];
+  let status = 'RUNNING';
+  const app = createAppServer({ providerFile: join(dir, 'providers.json'), taskStore: createMemoryTaskStore(),
+    async fetchImpl(url, init) {
+      assert.equal(init.headers.Authorization, 'Bearer qianwen-test');
+      if (init.method === 'POST') {
+        assert.equal(url, 'https://maas.qianwenaiapi.com/api/v1/services/aigc/video-generation/video-synthesis');
+        assert.equal(init.headers['X-DashScope-Async'], 'enable');
+        calls.push(JSON.parse(init.body));
+        return Response.json({ output: { task_id: 'remote-1', task_status: 'PENDING' } });
+      }
+      assert.equal(url, 'https://maas.qianwenaiapi.com/api/v1/tasks/remote-1');
+      return Response.json({ request_id: 'req-7', output: { task_id: 'remote-1', task_status: status,
+        ...(status === 'FAILED' ? { code: 'InvalidParameter', message: '素材不匹配' } : {}) },
+        ...(status === 'SUCCEEDED' ? { usage: { duration: 14, output_video_duration: 7.2 } } : {}) });
+    },
+  });
+  const url = await listen(app);
+  t.after(() => close(app));
+  const saved = await fetch(url + '/api/providers/qianwen', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ apiKey: 'qianwen-test' }) });
+  assert.equal(saved.status, 200);
+  const asset = { role: 'reference_video', url: 'https://example.org/input.mp4' };
+  async function submit(taskType, assets, duration, ratio) {
+    return fetch(url + '/api/videos', { method: 'POST', body: JSON.stringify({ model: 'qianwen-happywan-prime', taskType, assets, duration, ratio }) });
+  }
+  for (const mode of ['reference', 'edit', 'extend']) {
+    const response = await submit(mode, [asset], mode === 'edit' ? -1 : 2, mode === 'reference' ? '21:9' : 'adaptive');
+    assert.equal(response.status, 200);
+    const payload = calls.at(-1);
+    assert.equal(payload.parameters.reference_task_type, mode);
+    assert.equal(payload.model, 'happywan-prime');
+    assert.deepEqual(payload.input, { media: [{ type: 'reference_video', url: asset.url }] });
+  }
+  assert.equal((await submit('edit', [asset], 5, 'adaptive')).status, 400);
+  assert.equal((await submit('extend', [asset, { role: 'reference_image', url: 'https://x.org/a.png' }], 5, 'adaptive')).status, 400);
+  assert.equal((await submit('reference', [{ ...asset, url: 'data:video/mp4;base64,YQ==' }], 5, '16:9')).status, 400);
+  const admin = await (await fetch(url + '/api/admin/videos')).json();
+  const poll = async () => (await fetch(url + '/api/videos/' + admin.items[0].id)).json();
+  assert.equal((await poll()).status, 'running');
+  status = 'SUCCEEDED';
+  assert.equal((await poll()).duration, 7.2);
+  status = 'FAILED';
+  assert.match((await poll()).error, /InvalidParameter.*素材不匹配/);
+  status = 'CANCELED';
+  assert.equal((await poll()).status, 'canceled');
+  status = 'UNKNOWN';
+  assert.match((await poll()).error, /24 小时/);
 });

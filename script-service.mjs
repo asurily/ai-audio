@@ -1,9 +1,8 @@
 import { reviewScript } from './script-review.js';
 import { maxVideoDuration } from './studio-shared.js';
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
-export function buildScriptMessages(body) {
+export function buildScriptMessages(body, max = maxVideoDuration(body.videoModel)) {
   if (typeof body.videoModel !== 'string' || !body.videoModel.trim() || body.videoModel.length > 120) fail('请输入目标视频模型。');
-  const max = maxVideoDuration(body.videoModel);
   if (!Number.isInteger(body.duration) || body.duration < 5 || body.duration > max) fail(`目标视频时长必须为 5–${max} 秒的整数。`);
   if (!Array.isArray(body.messages) || !body.messages.length || body.messages.length > 40) fail('每次讨论最多 20 轮，请开启新讨论。');
   let length = 0;

@@ -27,6 +27,7 @@
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.5"/><rect x="14" y="3" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.5"/><rect x="3" y="14" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.5"/><rect x="14" y="14" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.5"/></svg>
           任务管理
         </a>
+        <a class="nav-item secondary" href="/providers"><span aria-hidden="true">⚙</span> 模型服务商</a>
       </nav>
       <div class="sidebar-spacer"></div>
       <div class="sidebar-bottom">
@@ -62,7 +63,7 @@
                 <div class="prompt-footer">
                   <span class="tip-icon" aria-hidden="true">✧</span>
                   <span>试着描述光线、镜头与情绪，让画面更生动</span>
-                  <span class="char-count"><span id="charCount">0</span> / 10000</span>
+                  <span class="char-count"><span id="charCount">0</span> / <span id="promptLimit">10000</span></span>
                 </div>
               </div>
 
@@ -101,7 +102,7 @@
               <div class="section-heading settings-heading"><div><span class="section-index">02 / SETTINGS</span><h2>生成设置</h2></div></div>
 
               <div class="field">
-                <label for="model">生成模型</label>
+                <label for="model">生成模型 <a href="/providers">配置服务商 ↗</a></label>
                 <div class="select-wrap">
                   <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m12 2 2.4 6.6L21 11l-6.6 2.4L12 20l-2.4-6.6L3 11l6.6-2.4L12 2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
                   <select id="model" name="model">
@@ -118,6 +119,13 @@
                 <input class="custom-model hidden" id="customModel" type="text" maxlength="120" placeholder="输入服务支持的模型 ID" aria-label="其他模型 ID">
               </div>
 
+              <div id="happywanSettings" class="field hidden">
+                <label for="happywanMode">HappyWan 任务类型</label>
+                <div class="select-wrap"><select id="happywanMode"><option value="auto">文生视频 / 首尾帧</option><option value="reference">参考素材生成</option><option value="edit">视频编辑</option><option value="extend">视频延长</option></select></div>
+                <label for="happywanRatio">画面比例</label>
+                <div class="select-wrap"><select id="happywanRatio"><option value="adaptive">自适应</option><option>21:9</option><option>16:9</option><option>4:3</option><option>1:1</option><option>3:4</option><option>9:16</option></select></div>
+                <label><input id="smartDuration" type="checkbox"> 智能时长（由模型决定）</label>
+              </div>
               <div class="field hidden" id="resolutionField">
                 <label for="resolution">分辨率 <span>不同模型支持的档位不同</span></label>
                 <div class="select-wrap">

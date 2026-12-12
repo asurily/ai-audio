@@ -1,5 +1,5 @@
 import { reviewScript } from './script-review.js';
-import { videoModels, scriptModels, maxVideoDuration, loadTemplates, resolveTemplateMentions } from './studio-shared.js';
+import { builtinProviders, modelOptions, videoProfile, findModel, maxVideoDuration, loadTemplates, resolveTemplateMentions } from './studio-shared.js';
 const $ = (id) => document.getElementById(id);
 let history = [];
 let latest = null;
@@ -8,10 +8,16 @@ let reviewing = false;
 const storageKey = 'scriptDiscussion';
 const targetModel = () => $('videoModel').value === 'custom' ? $('customVideoModel').value.trim() : $('videoModel').value;
 const errorMessage = (text = '') => { $('scriptError').textContent = text; $('scriptError').classList.toggle('hidden', !text); };
-$('scriptModel').replaceChildren(...scriptModels.map((model) => new Option(model, model)));
-$('videoModel').replaceChildren(...videoModels.map((model) => new Option(model, model)), new Option('填写其他模型 ID…', 'custom'));
+let catalog = builtinProviders;
+try {
+  const response = await fetch('/api/catalog');
+  if (!response.ok) throw new Error();
+  catalog = (await response.json()).items;
+} catch { errorMessage('服务商列表读取失败，请刷新重试。'); }
+$('scriptModel').replaceChildren(...modelOptions(catalog, 'script'));
+$('videoModel').replaceChildren(...modelOptions(catalog, 'video'));
 function durationLimit(reset = false) {
-  const max = maxVideoDuration(targetModel());
+  const max = maxVideoDuration(videoProfile(catalog, targetModel()));
   $('scriptDuration').max = max;
   if (reset || Number($('scriptDuration').value) > max) $('scriptDuration').value = max;
   $('durationHint').textContent = `最长 ${max} 秒`;
@@ -55,7 +61,7 @@ function render() {
   if (!latest) return;
   $('scriptTitle').textContent = latest.title;
   $('scriptStyle').textContent = latest.style;
-  $('scriptSpecs').textContent = `${latest.videoModel} · ${latest.duration} 秒 · ${latest.scriptModel}`;
+  $('scriptSpecs').textContent = `${findModel(catalog, latest.videoModel, 'video')?.model.name || latest.videoModel} · ${latest.duration} 秒 · ${findModel(catalog, latest.scriptModel, 'script')?.model.name || latest.scriptModel}`;
   $('shotList').replaceChildren();
   latest.shots.forEach((shot, i) => {
     const card = document.createElement('article'); card.className = 'shot';
@@ -76,7 +82,7 @@ function allReviewIssues() { return [...reviewScript(latest).issues, ...(latest.
 function renderReview() {
   const report = reviewScript(latest);
   const issues = allReviewIssues();
-  $('reviewStatus').textContent = reviewing ? 'AI 正在复核当前脚本…' : `自动检查：${report.issues.length ? `${report.issues.length} 项待核对` : '未发现规则可识别的问题'}。${latest.aiReview ? ` AI 复核（${latest.aiReview.model}）：${latest.aiReview.summary}` : '尚未进行 AI 复核。'}`;
+  $('reviewStatus').textContent = reviewing ? 'AI 正在复核当前脚本…' : `自动检查：${report.issues.length ? `${report.issues.length} 项待核对` : '未发现规则可识别的问题'}。${latest.aiReview ? ` AI 复核（${findModel(catalog, latest.aiReview.model, 'script')?.model.name || latest.aiReview.model}）：${latest.aiReview.summary}` : '尚未进行 AI 复核。'}`;
   $('reviewIssues').replaceChildren();
   for (const issue of issues) {
     const item = document.createElement('article'); item.className = `review-issue ${issue.severity}`;
@@ -112,7 +118,7 @@ $('fixReview').addEventListener('click', () => {
   if (history.length >= 40) return errorMessage('讨论轮数已满，请复制脚本后开启新讨论进行修正。');
   if ($('scriptInput').value.trim()) return errorMessage('请先发送或清空当前修改要求，再按自检修正。');
   // Repair the exact displayed version, including when settings have since changed.
-  $('videoModel').value = videoModels.includes(latest.videoModel) ? latest.videoModel : 'custom';
+  $('videoModel').value = findModel(catalog, latest.videoModel, 'video')?.model.id || 'custom';
   $('customVideoModel').value = latest.videoModel;
   durationLimit(); $('scriptDuration').value = latest.duration;
   const issues = allReviewIssues().slice(0, 15).map(({ shots, message, suggestion }) => `镜头 ${shots.join('、')}：${message.slice(0, 150)} ${suggestion.slice(0, 150)}`).join('\n');
@@ -168,8 +174,8 @@ try {
   if (saved) {
     if (Array.isArray(saved.history) && saved.history.every((item) => item && typeof item.content === 'string' && ['user', 'assistant'].includes(item.role))) history = saved.history;
     if (saved.latest && Array.isArray(saved.latest.shots) && typeof saved.latest.prompt === 'string') latest = saved.latest;
-    if (scriptModels.includes(saved.model)) $('scriptModel').value = saved.model;
-    if (typeof saved.videoModel === 'string') { $('videoModel').value = videoModels.includes(saved.videoModel) ? saved.videoModel : 'custom'; $('customVideoModel').value = saved.videoModel; }
+    if (findModel(catalog, saved.model, 'script')) $('scriptModel').value = saved.model;
+    if (typeof saved.videoModel === 'string') { $('videoModel').value = findModel(catalog, saved.videoModel, 'video')?.model.id || 'custom'; $('customVideoModel').value = saved.videoModel; }
     if (Number.isInteger(saved.duration)) $('scriptDuration').value = saved.duration;
     if (typeof saved.draft === 'string') $('scriptInput').value = saved.draft;
   }
@@ -177,7 +183,10 @@ try {
 durationLimit(); renderTemplates(); render();
 window.addEventListener('storage', (event) => { if (event.key === 'subjectTemplates') renderTemplates(); });
 window.addEventListener('focus', renderTemplates);
-fetch('/api/config').then((response) => response.json()).then(({ configured }) => {
-  $('configDot').className = `status-dot ${configured ? 'ready' : 'error'}`;
-  $('configText').textContent = configured ? '生成服务已配置' : '请先配置 API Key';
-}).catch(() => { $('configText').textContent = '服务连接异常'; });
+function updateProviderStatus() {
+  const provider = findModel(catalog, $('scriptModel').value, 'script')?.provider;
+  $('configDot').className = `status-dot ${provider?.configured ? 'ready' : 'error'}`;
+  $('configText').textContent = `${provider?.name || '服务商'}${provider?.configured ? '已配置' : '待配置'}`;
+}
+$('scriptModel').addEventListener('change', updateProviderStatus);
+updateProviderStatus();

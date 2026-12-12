@@ -81,3 +81,32 @@ test('台词结构保留到输出，台词不再混入环境音', () => {
   value.shots[0].speech = [{ speaker: '旁白', text: '' }];
   assert.throws(() => parseScriptResponse(JSON.stringify(value), 15), /台词格式/);
 });
+
+test('DeepSeek 独立密钥和官方聊天路径可用于两个脚本模型', async t => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const directory = await mkdtemp(join(tmpdir(), 'deepseek-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const calls = [];
+  const app = createAppServer({ providerFile: join(directory, 'providers.json'), apiKey: 'ait-test',
+    fetchImpl: async (url, init) => {
+      assert.equal(url, 'https://api.deepseek.com/chat/completions');
+      assert.equal(init.headers.Authorization, 'Bearer deepseek-test');
+      calls.push(JSON.parse(init.body).model);
+      return Response.json({ choices: [{ message: { content: JSON.stringify(script()) } }] });
+    },
+  });
+  app.listen(0, '127.0.0.1');
+  await once(app, 'listening');
+  t.after(() => new Promise(resolve => app.close(resolve)));
+  const base = 'http://127.0.0.1:' + app.address().port;
+  const saved = await fetch(base + '/api/providers/deepseek', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ apiKey: 'deepseek-test' }) });
+  assert.equal(saved.status, 200);
+  for (const model of ['deepseek-flash', 'deepseek-v4-pro']) {
+    const response = await fetch(base + '/api/scripts', { method: 'POST', body: JSON.stringify({ ...request, model }) });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).duration, 15);
+  }
+  assert.deepEqual(calls, ['deepseek-flash', 'deepseek-v4-pro']);
+});

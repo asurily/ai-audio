@@ -35,3 +35,6 @@
 .duration-stepper-buttons button:disabled{color:#776477;cursor:default}
 .duration-stepper-buttons button:focus-visible{outline:2px solid #f2bdd8;outline-offset:-2px}
 .duration-marks{margin-right:87px}
+
+#happywanSettings { display: grid; gap: 8px; }
+#videoSources { width: 100%; resize: vertical; padding: 8px; background: #16161b; color: inherit; border: 1px solid #4a404d; border-radius: 6px; }

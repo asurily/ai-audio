@@ -58,7 +58,7 @@ function renderRows(items) {
     idWrap.append(code, copy);
     idCell.append(idWrap);
     createCell(row, 'model').textContent = task.model || '—';
-    createCell(row, 'duration').textContent = task.duration ? `${task.duration} 秒` : '—';
+    createCell(row, 'duration').textContent = task.duration === -1 ? '智能时长' : task.duration ? `${task.duration} 秒` : '—';
     const info = statusInfo(task.status);
     const statusCell = createCell(row);
     const badge = document.createElement('span');

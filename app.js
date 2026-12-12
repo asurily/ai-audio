@@ -1,4 +1,4 @@
-import { videoModels, maxVideoDuration, loadTemplates, resolveTemplateMentions as expandTemplates } from './studio-shared.js';
+import { builtinProviders, modelOptions, videoProfile, findModel, maxVideoDuration, loadTemplates, resolveTemplateMentions as expandTemplates } from './studio-shared.js';
 const $ = (id) => document.getElementById(id);
 const form = $('createForm');
 const promptInput = $('prompt');
@@ -137,7 +137,7 @@ function setView(state, detail = '') {
   $('retryButton').classList.toggle('hidden', state !== 'error');
   indicator.className = 'preview-indicator' + (state === 'busy' ? ' busy' : state === 'done' ? ' done' : state === 'error' ? ' failed' : '');
   indicator.textContent = state === 'busy' ? '生成中' : state === 'done' ? '已完成' : state === 'error' ? '生成失败' : '等待生成';
-  meta.innerHTML = `<span><span class="meta-dot"></span>${state === 'busy' ? '正在生成你的作品' : state === 'done' ? '视频已准备就绪' : state === 'error' ? '请查看错误信息' : '等待你的第一段作品'}</span><span>${currentDuration}s · ${currentGenerateAudio ? '有声' : '静音'} · HD</span>`;
+  meta.innerHTML = `<span><span class="meta-dot"></span>${state === 'busy' ? '正在生成你的作品' : state === 'done' ? '视频已准备就绪' : state === 'error' ? '请查看错误信息' : '等待你的第一段作品'}</span><span>${currentDuration === -1 ? '智能时长' : currentDuration + 's'} · ${currentGenerateAudio ? '有声' : '静音'} · HD</span>`;
   if (state === 'busy') {
     $('progressTitle').textContent = detail || '正在准备画面';
     $('progressSubtitle').textContent = '灵感正在变成影像，请稍候…';
@@ -193,6 +193,7 @@ async function pollTask() {
   try {
     const data = await api(`/api/videos/${encodeURIComponent(currentTaskId)}`);
     const status = taskStatus(data);
+    if (Number.isFinite(data.duration) && data.duration > 0) currentDuration = data.duration;
     if (['completed', 'succeeded', 'success', 'done'].includes(status)) {
       stopPolling();
       sessionStorage.removeItem('videoTaskId');
@@ -224,13 +225,18 @@ form.addEventListener('submit', async (event) => {
   event.preventDefault();
   const prompt = resolveTemplateMentions(promptInput.value.trim());
   const model = modelSelect.value === 'custom' ? customModel.value.trim() : modelSelect.value;
-  const ratio = hasFrameAssets() ? 'adaptive' : form.elements.ratio.value;
-  const duration = Number(form.elements.duration.value);
+  const happywan = isHappywan();
+  const mode = $('happywanMode').value;
+  const ratio = happywan ? $('happywanRatio').value : hasFrameAssets() ? 'adaptive' : form.elements.ratio.value;
+  const duration = happywan && (mode === 'edit' || $('smartDuration').checked) ? -1 : Number(form.elements.duration.value);
   const generateAudio = form.elements.generateAudio.checked;
   const subtitleEnabled = form.elements.subtitleEnabled.checked;
   const subtitleText = $('subtitleText').value.trim();
   const assets = [...assetFiles.entries()].flatMap(([role, list]) => list.map(({ dataUrl }) => ({ role, url: dataUrl })));
-  if (!prompt) return showMessage('请先描述你想生成的画面。');
+  if (happywan && $('videoSources')) {
+    for (const url of $('videoSources').value.split(/\r?\n/).map(s => s.trim()).filter(Boolean)) assets.push({ role: 'reference_video', url });
+  }
+  if (!prompt && !(happywan && assets.length)) return showMessage('请先描述你想生成的画面。');
   if (!model) return showMessage('请填写模型 ID。');
   if (assets.some((asset) => asset.role.startsWith('reference_')) && hasFrameAssets()) return showMessage('首尾帧图生视频与多模态参考生视频不能混用，请移除其中一类素材。');
   stopPolling();
@@ -244,7 +250,7 @@ form.addEventListener('submit', async (event) => {
     const data = await api('/api/videos', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt, model, ratio, duration, generateAudio, subtitleEnabled, subtitleText, ...(assets.length ? { assets } : {}), ...(resolutionField.classList.contains('hidden') ? {} : { resolution: resolutionSelect.value }) }),
+      body: JSON.stringify({ prompt, model, ratio, duration, ...(happywan ? { taskType: mode } : {}), generateAudio, subtitleEnabled, subtitleText, ...(assets.length ? { assets } : {}), ...(resolutionField.classList.contains('hidden') ? {} : { resolution: resolutionSelect.value }) }),
     });
     const id = taskId(data);
     if (!id || !/^[A-Za-z0-9_-]+$/.test(id)) throw new Error('生成服务未返回有效的任务 ID。');
@@ -303,7 +309,8 @@ function updateDuration() {
   $('durationDecrease').disabled = value <= min;
 }
 function updateDurationLimit() {
-  const max = maxVideoDuration(modelSelect.value === 'custom' ? customModel.value.trim() : modelSelect.value);
+  const max = maxVideoDuration(videoProfile(providerStates, modelSelect.value === 'custom' ? customModel.value.trim() : modelSelect.value));
+  $('duration').min = isHappywan() ? '2' : '5';
   $('duration').max = String(max);
   if (Number($('duration').value) > max) $('duration').value = String(max);
   $('maxDurationLabel').textContent = `最长 ${max} 秒`;
@@ -312,6 +319,7 @@ function updateDurationLimit() {
     mark.textContent = `${5 + index * 5}s`;
     return mark;
   }));
+  if (isHappywan()) $('durationMarks').firstElementChild.textContent = '2s';
   updateDuration();
 }
 $('duration').addEventListener('input', updateDuration);
@@ -328,16 +336,19 @@ $('subtitleEnabled').addEventListener('change', () => {
 });
 $('subtitleText').addEventListener('input', () => { $('subtitleCount').textContent = $('subtitleText').value.length; });
 const resolutionPresets = {
+  happywan: [['1080P', '1080P'], ['720P', '720P'], ['480P', '480P']],
   'Doubao-Seedance-2.5': [['720p', '720p'], ['480p', '480p'], ['1080p', '1080p']],
   'MiniMax-H3': [['2K', '2K']],
   'MiniMax-H3-Max': [['768P', '768P（推荐）'], ['480P', '480P']],
 };
 const assetCapabilities = {
+  happywan: { frames: true, references: false },
   'MiniMax-H3': { frames: true, references: true },
   'MiniMax-H3-Max': { frames: true, references: false },
   'Doubao-Seedance-2.5': { frames: false, references: true },
 };
 const referenceLimitPresets = {
+  happywan: { reference_image: 50, reference_video: 10, reference_audio: 10 },
   'MiniMax-H3': { reference_image: 5, reference_video: 1, reference_audio: 1 },
   'Doubao-Seedance-2.5': { reference_image: 30, reference_video: 10, reference_audio: 10 },
 };
@@ -352,7 +363,7 @@ const assetSlotDefs = [
 const assetFiles = new Map();
 let assetCapabilityKey = '';
 function updateResolutionField(model) {
-  const supportsResolution = model === 'Doubao-Seedance-2.5' || model.startsWith('MiniMax');
+  const supportsResolution = Object.hasOwn(resolutionPresets, model) || model.startsWith('MiniMax');
   resolutionField.classList.toggle('hidden', !supportsResolution);
   if (!supportsResolution) return;
   const options = resolutionPresets[model] || [['2K', '2K'], ['768P', '768P'], ['480P', '480P']];
@@ -367,6 +378,7 @@ function modelReferenceLimits(model) {
   return referenceLimitPresets[model] || defaultReferenceLimits;
 }
 function validateAssetFile(def, file) {
+  if (isHappywan() && def.kind === 'audio' && (!/^(audio\/(mpeg|mp3|wav|x-wav))$/i.test(file.type) || file.size > 15 * 1024 * 1024)) return 'HappyWan 参考音频支持 15 MB 以内的 MP3 或 WAV。';
   const limits = { image: 30 * 1024 * 1024, video: 100 * 1024 * 1024, audio: 30 * 1024 * 1024 };
   if (file.size > limits[def.kind]) return `${def.label}不能超过 ${def.kind === 'video' ? 100 : 30}MB。`;
   if (def.kind === 'image' && !/^image\/(jpe?g|png|webp|heic|heif)$/i.test(file.type)) return '图片仅支持 JPG、JPEG、PNG、WEBP、HEIC、HEIF 格式。';
@@ -426,6 +438,15 @@ function createAssetSlot(def, limits = defaultReferenceLimits) {
   head.className = 'asset-slot-head';
   const unit = def.kind === 'image' ? '张' : '个';
   head.append(Object.assign(document.createElement('strong'), { textContent: def.multiple ? `${def.label}（最多 ${max} ${unit}）` : def.label }));
+  if (isHappywan() && def.kind === 'video') {
+    const urls = document.createElement('textarea');
+    urls.id = 'videoSources';
+    urls.setAttribute('aria-label', '参考视频地址');
+    urls.placeholder = '每行一个 MP4 或 MOV 公网链接或临时 OSS 地址，最多 10 段，合计最多 45 秒';
+    urls.rows = 3;
+    slot.append(head, urls);
+    return slot;
+  }
   const picker = document.createElement('label');
   picker.className = 'asset-pick';
   picker.textContent = `＋ 选择${def.kind === 'image' ? '图片' : def.kind === 'video' ? '视频' : '音频'}`;
@@ -455,9 +476,30 @@ function createAssetSlot(def, limits = defaultReferenceLimits) {
   slot.append(head, picker, files);
   return slot;
 }
+function isHappywan() {
+  return findModel(providerStates, modelSelect.value, 'video')?.provider.protocol === 'dashscope';
+}
+function syncHappywanFields() {
+  const active = isHappywan();
+  const mode = $('happywanMode').value;
+  const edit = mode === 'edit';
+  $('happywanSettings').classList.toggle('hidden', !active);
+  form.querySelector('.ratio-field').classList.toggle('hidden', active);
+  $('happywanRatio').disabled = edit || mode === 'extend';
+  if ($('happywanRatio').disabled) $('happywanRatio').value = 'adaptive';
+  $('smartDuration').disabled = edit;
+  if (edit) $('smartDuration').checked = true;
+  form.querySelector('.duration-field').classList.toggle('hidden', active && $('smartDuration').checked);
+  promptInput.maxLength = active ? 25000 : 10000;
+  promptInput.required = !active;
+  $('promptLimit').textContent = promptInput.maxLength;
+}
+$('smartDuration').addEventListener('change', syncHappywanFields);
+$('happywanMode').addEventListener('change', () => renderAssetArea('happywan'));
 function renderAssetArea(model) {
+  syncHappywanFields();
   const capability = modelAssetCapability(model);
-  const key = capability ? `${capability.frames}-${capability.references}` : 'none';
+  const key = isHappywan() ? 'happywan-' + $('happywanMode').value : model;
   if (key === assetCapabilityKey) return;
   assetCapabilityKey = key;
   assetFiles.clear();
@@ -468,14 +510,19 @@ function renderAssetArea(model) {
   $('assetArea').classList.remove('hidden');
   const limits = modelReferenceLimits(model);
   assetSlotDefs
-    .filter((def) => def.role.startsWith('reference_') ? capability.references : capability.frames)
+    .filter((def) => {
+      if (!isHappywan()) return def.role.startsWith('reference_') ? capability.references : capability.frames;
+      const mode = $('happywanMode').value;
+      if (mode === 'extend') return def.role === 'reference_video';
+      return mode === 'auto' ? !def.role.startsWith('reference_') : def.role.startsWith('reference_');
+    })
     .forEach((def) => grid.append(createAssetSlot(def, limits)));
 }
 modelSelect.addEventListener('change', () => {
   customModel.classList.toggle('hidden', modelSelect.value !== 'custom');
   if (modelSelect.value === 'custom') customModel.focus();
-  updateResolutionField(modelSelect.value);
-  renderAssetArea(modelSelect.value);
+  updateResolutionField(videoProfile(providerStates, modelSelect.value));
+  renderAssetArea(videoProfile(providerStates, modelSelect.value));
   updateDurationLimit();
 });
 customModel.addEventListener('input', () => {
@@ -494,31 +541,42 @@ $('retryButton').addEventListener('click', () => {
   pollTask();
 });
 
+let providerStates = builtinProviders;
+function showProviderStatus() {
+  const model = modelSelect.value === 'custom' ? customModel.value.trim() : modelSelect.value;
+  const provider = findModel(providerStates, model, 'video')?.provider || providerStates.find(item => item.id === 'ait');
+  if (!provider) return;
+  const name = provider.name;
+  $('configDot').className = `status-dot ${provider.configured ? 'ready' : 'error'}`;
+  $('configText').textContent = `${name}${provider.configured ? '已配置' : '待配置'}`;
+}
+modelSelect.addEventListener('change', showProviderStatus);
+customModel.addEventListener('input', showProviderStatus);
+
 async function initialize() {
-  modelSelect.replaceChildren(...videoModels.map((model) => new Option(model, model)), new Option('填写其他模型 ID…', 'custom'));
+  modelSelect.replaceChildren(...modelOptions(providerStates, 'video'));
   renderTemplates();
   try {
-    const { configured } = await api('/api/config');
-    $('configDot').className = `status-dot ${configured ? 'ready' : 'error'}`;
-    $('configText').textContent = configured ? '生成服务已连接' : '请先配置 API Key';
-    if (!configured) showMessage('尚未配置 API Key。请复制 .env.example 为 .env，填写 VIDEO_API_KEY 后重启服务。');
+    providerStates = (await api('/api/catalog')).items;
+    modelSelect.replaceChildren(...modelOptions(providerStates, 'video'));
+    showProviderStatus();
   } catch {
     $('configDot').className = 'status-dot error';
     $('configText').textContent = '服务连接异常';
   }
   updateDuration();
   updateDurationLimit();
-  updateResolutionField(modelSelect.value);
-  renderAssetArea(modelSelect.value);
+  updateResolutionField(videoProfile(providerStates, modelSelect.value));
+  renderAssetArea(videoProfile(providerStates, modelSelect.value));
   try {
     const draft = JSON.parse(sessionStorage.getItem('scriptVideoDraft') || 'null');
     if (draft && typeof draft.prompt === 'string' && typeof draft.model === 'string') {
-      modelSelect.value = videoModels.includes(draft.model) ? draft.model : 'custom';
+      modelSelect.value = findModel(providerStates, draft.model, 'video')?.model.id || 'custom';
       customModel.value = draft.model;
       modelSelect.dispatchEvent(new Event('change'));
       promptInput.value = draft.prompt;
       promptInput.dispatchEvent(new Event('input'));
-      $('duration').value = String(Math.min(maxVideoDuration(draft.model), Number(draft.duration) || 15));
+      $('duration').value = String(Math.min(maxVideoDuration(videoProfile(providerStates, draft.model)), Number(draft.duration) || 15));
       updateDuration();
       sessionStorage.removeItem('scriptVideoDraft');
     }

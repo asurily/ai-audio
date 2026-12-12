@@ -14,15 +14,17 @@ cp .env.example .env
 npm run dev
 ```
 
-打开 <http://localhost:3002>。生产环境可用 `npm start`。服务端代理负责调用 `https://openapi-ait.ke.com`，浏览器不会接触 API Key。
+打开 <http://localhost:3002>。生产环境可用 `npm start`。模型服务商管理页位于 `/providers`。可新增和编辑服务商名称、服务地址、接口协议与 API Key，再在对应服务商下添加视频或脚本模型，填写上游模型 ID 和显示名称。视频生成与脚本生成按服务商列出已保存的模型。AIT 默认读取环境配置，可在页面更新密钥。接入千问 HappyWan 时，在「千问 AI 平台」填写 API Key，服务地址预设为 `https://maas.qianwenaiapi.com`。生成页可选标准版或 Prime 优速版。页面配置保存在服务端 `.data/providers.json`，读取配置时仅返回地址和配置状态。
 
 任务管理页位于 <http://localhost:3002/admin>。任务记录保存在 `.data/video-tasks.json`，管理页每 20 秒刷新未完成任务的状态。
+
+HappyWan 支持文生视频、首尾帧、参考生成、编辑和延长。参考视频通过公网或临时 OSS 地址提交。编辑使用自适应比例和智能时长，延长仅接受参考视频。任务和下载链接有效期为 24 小时，请在有效期内保存成片。[创建任务](https://platform.qianwenai.com/docs/api-reference/video-generation/happywan-video/create-task) · [查询结果](https://platform.qianwenai.com/docs/api-reference/video-generation/happywan-video/query-result)
 
 ## 当前设置
 
 - 可选模型：`Doubao-Seedance-2.5`、`Doubao-Seedance-2.0`、`Doubao-Seedance-2.0-fast`、`Doubao-Seedance-2.0-mini`、`MiniMax-H3`、`MiniMax-H3-Max`，也可以填写其他已开通的模型 ID。
 - 支持比例：`16:9`、`9:16`、`1:1`、`4:3`、`3:4`。实际支持范围以模型接口为准。
-- `Doubao-Seedance-2.5` 可按 1 秒步长选择 5–30 秒，其他模型可按 1 秒步长选择 5–15 秒；切换模型时页面会自动调整时长上限。
+- `Doubao-Seedance-2.5` 可按 1 秒步长选择 5–30 秒，HappyWan 支持 2–45 秒或智能时长，其他模型可按 1 秒步长选择 5–15 秒；切换模型时页面会自动调整时长上限。
 - MiniMax 模型可选择分辨率：`MiniMax-H3` 仅 `2K`，`MiniMax-H3-Max` 支持 `768P` / `480P`。
 - `Doubao-Seedance-2.5` 可选择 `480p`、`720p`、`1080p` 分辨率，页面默认选择 `720p`。
 - `MiniMax-H3` 与 `MiniMax-H3-Max` 支持上传首帧 / 尾帧图片（图生视频，比例自动跟随图片）；`MiniMax-H3` 额外支持参考图片（最多 5 张）、参考视频与参考音频（多模态参考生视频）。
@@ -39,9 +41,11 @@ npm run dev
 
 ## 脚本生成
 
+在「模型服务商」编辑 DeepSeek 并填写官方 API Key，也可通过环境变量 `DEEPSEEK_API_KEY` 配置。脚本页可选择 DeepSeek Flash 或 V4 Pro，用于分镜生成和 AI 复核。
+
 左侧「脚本生成」入口位于 `/scripts`。输入视频画面描述，选择脚本模型（`deepseek-v4.1-flash`、`qwen3.8-flash`、`doubao-seed-2.1-turbo`）和目标视频模型，生成包含画面构图、运镜、声音与转场的分镜脚本。
 
-- 与视频生成共用模型列表、时长上限和主体模板：Seedance 2.5 最长 30 秒，其他模型最长 15 秒。默认使用最大时长，也可指定更短时长。服务端校验分镜时长总和。
+- 与视频生成共用模型列表、时长上限和主体模板：Seedance 2.5 最长 30 秒，HappyWan 最长 45 秒，其他模型最长 15 秒。默认使用最大时长，也可指定更短时长。服务端校验分镜时长总和。
 - 点击模板或输入 `@模板名` 引用当前浏览器保存的主体描述。模板按站点来源隔离，需使用相同域名和端口。
 - 支持最多 20 轮讨论，切换模型或时长后，下一轮会按新设置重写完整脚本。失败保留输入和上一版结果。当前讨论及草稿保存在当前标签页的 sessionStorage，刷新可恢复。
 - 可复制完整脚本，或点击「用于视频生成」回填生成描述、目标模型和时长；不会自动提交视频任务。

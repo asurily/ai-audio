@@ -1,4 +1,5 @@
-import { maxVideoDuration, scriptModels } from './studio-shared.js';
+import { configured, createProviderStore, happywanTask } from './providers.mjs';
+import { maxVideoDuration, findModel, videoProfile } from './studio-shared.js';
 import { buildScriptMessages, parseScriptResponse, buildReviewMessages, parseReviewResponse } from './script-service.mjs';
 import { createServer } from 'node:http';
 import { readFile, existsSync } from 'node:fs';
@@ -11,6 +12,8 @@ const root = dirname(fileURLToPath(import.meta.url));
 if (existsSync(join(root, '.env'))) process.loadEnvFile(join(root, '.env'));
 
 const assets = new Map([
+  ['/providers', ['providers.html', 'text/html; charset=utf-8']],
+  ['/providers.js', ['providers.js', 'text/javascript; charset=utf-8']],
   ['/scripts', ['scripts.html', 'text/html; charset=utf-8']],
   ['/script-review.js', ['script-review.js', 'text/javascript; charset=utf-8']],
   ['/scripts.js', ['scripts.js', 'text/javascript; charset=utf-8']],
@@ -27,11 +30,13 @@ const assets = new Map([
 const allowedRatios = new Set(['16:9', '9:16', '1:1', '4:3', '3:4']);
 const allowedResolutions = new Set(['2K', '480P', '768P']);
 const modelResolutions = {
+  happywan: new Set(['480P', '720P', '1080P']),
   'Doubao-Seedance-2.5': new Set(['480p', '720p', '1080p']),
   'MiniMax-H3': new Set(['2K']),
   'MiniMax-H3-Max': new Set(['480P', '768P']),
 };
 const modelMinDuration = {
+  happywan: 2,
   'Doubao-Seedance-2.5': 4,
   'Doubao-Seedance-2.0': 4,
   'Doubao-Seedance-2.0-fast': 4,
@@ -54,6 +59,7 @@ const dataUrlPatterns = {
 };
 const maxBodyLength = 160_000_000;
 const referenceLimitsByModel = {
+  happywan: { reference_image: 50, reference_video: 10, reference_audio: 10 },
   'MiniMax-H3': { reference_image: 5, reference_video: 1, reference_audio: 1 },
   'Doubao-Seedance-2.5': { reference_image: 30, reference_video: 10, reference_audio: 10 },
 };
@@ -61,12 +67,18 @@ const defaultReferenceLimits = { reference_image: 5, reference_video: 1, referen
 
 function supportsReferences(model) {
   if (model === 'MiniMax-H3-Max') return false;
-  if (model === 'MiniMax-H3' || model === 'Doubao-Seedance-2.5') return true;
+  if (model === 'happywan' || model === 'MiniMax-H3' || model === 'Doubao-Seedance-2.5') return true;
   return model.startsWith('MiniMax');
 }
 
-function validAssetUrl(url, contentType) {
+function validAssetUrl(url, contentType, model) {
   if (typeof url !== 'string' || !url || url.length > maxBodyLength) return false;
+  if (model === 'happywan') {
+    if (/^(?:https?:\/\/[^\s/]+\/|oss:\/\/dashscope-instant\/)[^\s]+$/.test(url)) return true;
+    if (contentType === 'video_url') return false;
+    const format = contentType === 'audio_url' ? /^data:audio\/(?:mpeg|mp3|wav|x-wav);base64,/i : /^data:image\/(?:jpe?g|png|bmp|webp|heic|heif|tiff|gif);base64,/i;
+    return format.test(url) && /^[a-z0-9+/=]+$/i.test(url.slice(url.indexOf(',') + 1)) && url.length < (contentType === 'audio_url' ? 15 : 30) * 1024 * 1024 * 4 / 3 + 100;
+  }
   if (url.startsWith('https://')) return true;
   return dataUrlPatterns[contentType].test(url);
 }
@@ -79,7 +91,7 @@ function normalizeAssets(raw, model) {
     const role = typeof item?.role === 'string' ? item.role.trim() : '';
     if (!assetRoles.has(role)) throw Object.assign(new Error(`不支持的角色 ${role || '(空)'}，可用值：${[...assetRoles].join('、')}。`), { status: 400 });
     const contentType = assetContentTypes[role];
-    if (!validAssetUrl(item?.url, contentType)) throw Object.assign(new Error('素材地址必须是 https 链接或合法的 base64 数据。'), { status: 400 });
+    if (!validAssetUrl(item?.url, contentType, model)) throw Object.assign(new Error(model === 'happywan' ? '请检查素材地址、格式和大小；参考视频需使用公网或临时 OSS 地址。' : '素材地址必须是 https 链接或合法的 base64 数据。'), { status: 400 });
     assets.push({ role, url: item.url });
   }
   const counts = assets.reduce((acc, asset) => ({ ...acc, [asset.role]: (acc[asset.role] || 0) + 1 }), {});
@@ -183,16 +195,22 @@ async function readJson(req) {
   catch { throw Object.assign(new Error('请求格式不正确'), { status: 400 }); }
 }
 
-export function createAppServer({ apiKey = process.env.VIDEO_API_KEY, baseUrl = process.env.VIDEO_API_BASE_URL || 'https://openapi-ait.ke.com', fetchImpl = fetch, taskStore = createFileTaskStore(join(root, '.data', 'video-tasks.json')) } = {}) {
-  const upstream = baseUrl.replace(/\/+$/, '');
-
-  async function callApi(path, options = {}) {
+export function createAppServer({ apiKey = process.env.VIDEO_API_KEY, baseUrl = process.env.VIDEO_API_BASE_URL || 'https://openapi-ait.ke.com', providerFile = join(root, '.data', 'providers.json'), fetchImpl = fetch, taskStore = createFileTaskStore(join(root, '.data', 'video-tasks.json')) } = {}) {
+  const providers = createProviderStore(providerFile, {
+    ait: { apiKey, baseUrl: baseUrl.replace(/\/+$/, '') },
+    deepseek: { apiKey: process.env.DEEPSEEK_API_KEY, baseUrl: 'https://api.deepseek.com' },
+    qianwen: { apiKey: process.env.QIANWEN_API_KEY, baseUrl: 'https://maas.qianwenaiapi.com' },
+    aliyun: { apiKey: process.env.DASHSCOPE_API_KEY, baseUrl: process.env.DASHSCOPE_BASE_URL },
+  });
+  async function callApi(path, options = {}, id = 'ait') {
+    const provider = await providers.get(id);
+    if (!configured(provider)) throw Object.assign(new Error(id === 'ait' ? '请在服务商管理中配置 AIT 密钥（VIDEO_API_KEY）。' : `请在服务商管理中配置${provider?.name || '所选服务商'}的密钥和地址。`), { status: 503 });
     let response;
     try {
-      response = await fetchImpl(`${upstream}${path}`, {
+      response = await fetchImpl(`${provider.baseUrl}${path}`, {
         ...options,
         headers: {
-          Authorization: `Bearer ${apiKey}`,
+          Authorization: `Bearer ${provider.apiKey}`,
           ...(options.body ? { 'Content-Type': 'application/json' } : {}),
           ...(options.headers || {}),
         },
@@ -206,7 +224,7 @@ export function createAppServer({ apiKey = process.env.VIDEO_API_KEY, baseUrl = 
       let detail = raw;
       try {
         const json = JSON.parse(raw);
-        detail = json.error?.message || json.message || json.error || raw;
+        detail = id !== 'ait' && json.code ? [json.code, json.message, json.request_id].filter(Boolean).join(' · ') : json.error?.message || json.message || json.error || raw;
       } catch { /* Keep original response text. */ }
       throw Object.assign(new Error(typeof detail === 'string' ? detail.slice(0, 500) : JSON.stringify(detail).slice(0, 500) || `生成服务返回 ${response.status}`), { status: response.status });
     }
@@ -227,8 +245,25 @@ export function createAppServer({ apiKey = process.env.VIDEO_API_KEY, baseUrl = 
     });
   }
 
-  async function fetchAndRecordStatus(id) {
-    const response = await callApi(`/v1/videos/${id}`);
+  function isDashscopeTask(record) {
+    return (record?.protocol ?? (record?.provider === 'aliyun' ? 'dashscope' : 'ait')) === 'dashscope';
+  }
+
+  async function happywanResult(record) {
+    const response = await callApi('/api/v1/tasks/' + encodeURIComponent(record.upstreamId), {}, record.provider);
+    return response.json();
+  }
+
+  async function fetchAndRecordStatus(id, record) {
+    if (isDashscopeTask(record)) {
+      const data = { ...happywanTask(await happywanResult(record)), id };
+      await recordStatus(id, data, {
+        ...(data.duration ? { duration: data.duration } : {}),
+        ...(data.requestId ? { requestId: data.requestId } : {}),
+      });
+      return data;
+    }
+    const response = await callApi(`/v1/videos/${encodeURIComponent(record?.upstreamId || id)}`, {}, record?.provider);
     const data = await response.json();
     await recordStatus(id, data);
     return data;
@@ -237,15 +272,34 @@ export function createAppServer({ apiKey = process.env.VIDEO_API_KEY, baseUrl = 
   return createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     try {
+      if (req.method === 'GET' && ['/api/providers', '/api/catalog'].includes(url.pathname)) {
+        const items = (await providers.list()).map(({ id, name, protocol, models, baseUrl, apiKey }) => ({
+          id, baseUrl: baseUrl || '', configured: configured({ baseUrl, apiKey }),
+          ...(url.pathname === '/api/catalog' ? { name, protocol, models } : {}),
+        }));
+        return sendJson(res, 200, { items });
+      }
+      const settings = url.pathname.match(/^\/api\/providers(?:\/([\w-]+)(?:\/(models)(?:\/([\w.-]+))?)?)?$/);
+      if (settings && ['POST', 'PUT'].includes(req.method)) {
+        if (!req.headers['content-type']?.startsWith('application/json')) return sendJson(res, 415, { error: '请使用 JSON 提交配置。' });
+        const [, providerId, models, modelId] = settings;
+        const editing = Boolean(models ? modelId : providerId);
+        if (req.method !== (editing ? 'PUT' : 'POST')) return sendJson(res, 405, { error: '请求方式不正确。' });
+        const body = await readJson(req);
+        if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJson(res, 400, { error: '配置格式不正确。' });
+        if (models) return sendJson(res, editing ? 200 : 201, await providers.saveModel(providerId, modelId, body));
+        const result = await providers.saveProvider(providerId, body);
+        return sendJson(res, editing ? 200 : 201, editing ? { configured: result.configured } : result);
+      }
       if (req.method === 'GET' && url.pathname === '/api/config') {
-        return sendJson(res, 200, { configured: Boolean(apiKey && apiKey !== '替换为你的APIKEY') });
+        return sendJson(res, 200, { configured: configured(await providers.get('ait')) });
       }
 
       if (req.method === 'GET' && url.pathname === '/api/admin/videos') {
         let records = await taskStore.list();
-        if (url.searchParams.get('refresh') === '1' && apiKey && apiKey !== '替换为你的APIKEY') {
+        if (url.searchParams.get('refresh') === '1') {
           const active = records.filter((item) => !isTerminal(item.status));
-          await Promise.allSettled(active.map((item) => fetchAndRecordStatus(item.id)));
+          await Promise.allSettled(active.map((item) => fetchAndRecordStatus(item.id, item)));
           records = await taskStore.list();
         }
         const items = records
@@ -263,49 +317,67 @@ export function createAppServer({ apiKey = process.env.VIDEO_API_KEY, baseUrl = 
       }
 
       if (req.method === 'POST' && url.pathname === '/api/scripts/review') {
-        if (!apiKey || apiKey === '替换为你的APIKEY') return sendJson(res, 503, { error: '尚未配置 VIDEO_API_KEY。' });
         const body = await readJson(req);
-        if (!body || !scriptModels.includes(body.model)) return sendJson(res, 400, { error: '请选择支持的脚本模型。' });
-        if (!Number.isInteger(body.duration) || body.duration < 5 || body.duration > 30 || !body.script) return sendJson(res, 400, { error: '请提供有效的完整脚本和时长。' });
+        const catalog = await providers.list();
+        const entry = findModel(catalog, body?.model, 'script');
+        if (!entry) return sendJson(res, 400, { error: '请选择支持的脚本模型。' });
+        if (!Number.isInteger(body.duration) || body.duration < 5 || body.duration > 45 || !body.script) return sendJson(res, 400, { error: '请提供有效的完整脚本和时长。' });
         let script;
         try { script = parseScriptResponse(JSON.stringify({ ...body.script, reply: '复核脚本' }), body.duration); }
         catch (error) { return sendJson(res, 400, { error: error.message }); }
-        const response = await callApi('/v1/chat/completions', {
+        const response = await callApi(entry.provider.protocol === 'openai-chat' ? '/chat/completions' : '/v1/chat/completions', {
           method: 'POST', signal: AbortSignal.timeout(180_000),
-          body: JSON.stringify({ model: body.model, messages: buildReviewMessages(script), stream: false }),
-        });
+          body: JSON.stringify({ model: entry.model.model, messages: buildReviewMessages(script), stream: false }),
+        }, entry.provider.id);
         const data = await response.json();
         return sendJson(res, 200, parseReviewResponse(data?.choices?.[0]?.message?.content, script.shots.length));
       }
 
       if (req.method === 'POST' && url.pathname === '/api/scripts') {
-        if (!apiKey || apiKey === '替换为你的APIKEY') return sendJson(res, 503, { error: '尚未配置 VIDEO_API_KEY。' });
         const body = await readJson(req);
-        if (!scriptModels.includes(body.model)) return sendJson(res, 400, { error: '请选择支持的脚本模型。' });
-        const messages = buildScriptMessages(body);
-        const response = await callApi('/v1/chat/completions', {
+        const catalog = await providers.list();
+        const entry = findModel(catalog, body?.model, 'script');
+        if (!entry) return sendJson(res, 400, { error: '请选择支持的脚本模型。' });
+        const target = findModel(catalog, body.videoModel, 'video');
+        const messages = buildScriptMessages({ ...body, videoModel: target?.model.model ?? body.videoModel }, maxVideoDuration(videoProfile(catalog, body.videoModel)));
+        const response = await callApi(entry.provider.protocol === 'openai-chat' ? '/chat/completions' : '/v1/chat/completions', {
           method: 'POST', signal: AbortSignal.timeout(180_000),
-          body: JSON.stringify({ model: body.model, messages, stream: false }),
-        });
+          body: JSON.stringify({ model: entry.model.model, messages, stream: false }),
+        }, entry.provider.id);
         const data = await response.json();
         const script = parseScriptResponse(data?.choices?.[0]?.message?.content, body.duration);
         return sendJson(res, 200, { ...script, videoModel: body.videoModel, duration: body.duration });
       }
 
       if (url.pathname.startsWith('/api/videos')) {
-        if (!apiKey || apiKey === '替换为你的APIKEY') {
-          return sendJson(res, 503, { error: '尚未配置 VIDEO_API_KEY，请在 .env 中填写后重启服务。' });
+        if (req.method === 'POST' && !(await providers.list()).some(provider => provider.protocol !== 'openai-chat' && configured(provider))) {
+          return sendJson(res, 503, { error: '尚未配置 VIDEO_API_KEY，请在服务商管理中配置密钥。' });
         }
 
         if (req.method === 'POST' && url.pathname === '/api/videos') {
           const body = await readJson(req);
           const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
-          const model = typeof body.model === 'string' ? body.model.trim() : '';
-          if (!prompt || prompt.length > 10000) return sendJson(res, 400, { error: '请输入 1–10000 字的画面描述。' });
+          const selection = typeof body.model === 'string' ? body.model.trim() : '';
+          const catalog = await providers.list();
+          const entry = findModel(catalog, selection, 'video');
+          if (!entry && (selection.startsWith('model-') || findModel(catalog, selection, 'script'))) return sendJson(res, 400, { error: '请选择有效的视频模型。' });
+          const provider = entry?.provider ?? catalog.find(item => item.id === 'ait');
+          const model = videoProfile(catalog, selection);
+          const upstreamModel = entry?.model.model || selection;
+          const happywan = provider.protocol === 'dashscope';
+          if (!happywan && (!prompt || prompt.length > 10000)) return sendJson(res, 400, { error: '请输入 1–10000 字的画面描述。' });
           if (!model || model.length > 120) return sendJson(res, 400, { error: '请输入有效的模型 ID。' });
           const assets = normalizeAssets(body.assets, model);
           const hasFrames = assets.some((asset) => asset.role === 'first_frame' || asset.role === 'last_frame');
           const references = assets.filter((asset) => asset.role.startsWith('reference_'));
+          const mode = body.taskType ?? (references.length ? 'reference' : 'auto');
+          if (happywan) {
+            if (prompt.length > 25000 || (!prompt && !assets.length)) return sendJson(res, 400, { error: '请提供提示词或素材，提示词最多 25000 字。' });
+            if (!['auto', 'reference', 'edit', 'extend'].includes(mode)) return sendJson(res, 400, { error: '不支持的 HappyWan 任务类型。' });
+            if (mode === 'auto' && references.length || mode !== 'auto' && (!references.length || hasFrames)) return sendJson(res, 400, { error: '素材与所选 HappyWan 任务类型不匹配。' });
+            if (['edit', 'extend'].includes(mode) && (!references.some(a => a.role === 'reference_video') || body.ratio !== 'adaptive')) return sendJson(res, 400, { error: '编辑和延长需要参考视频，比例须为自适应。' });
+            if (mode === 'extend' && references.some(a => a.role !== 'reference_video')) return sendJson(res, 400, { error: '延长模式只接受参考视频。' });
+          }
           if (references.length) {
             if (!supportsReferences(model)) return sendJson(res, 400, { error: `${model} 不支持多模态参考素材（参考图片 / 视频 / 音频）。` });
             if (hasFrames) return sendJson(res, 400, { error: '首尾帧图生视频与多模态参考生视频不能混用，请只保留其中一类素材。' });
@@ -313,7 +385,7 @@ export function createAppServer({ apiKey = process.env.VIDEO_API_KEY, baseUrl = 
           }
           if (hasFrames && model.startsWith('MiniMax')) {
             if (body.ratio !== 'adaptive') return sendJson(res, 400, { error: '上传首帧 / 尾帧图片时，画面比例必须使用 adaptive（跟随图片）。' });
-          } else if (!allowedRatios.has(body.ratio)) {
+          } else if (!allowedRatios.has(body.ratio) && !(happywan && ['adaptive', '21:9'].includes(body.ratio))) {
             return sendJson(res, 400, { error: '不支持所选画面比例。' });
           }
           const resolution = typeof body.resolution === 'string' ? body.resolution.trim() : '';
@@ -322,7 +394,8 @@ export function createAppServer({ apiKey = process.env.VIDEO_API_KEY, baseUrl = 
           const duration = Number(body.duration);
           const maxDuration = maxVideoDuration(model);
           const minDuration = modelMinDuration[model] || 1;
-          if (!Number.isInteger(duration) || duration < minDuration || duration > maxDuration) return sendJson(res, 400, { error: `${model} 的视频时长必须是 ${minDuration}–${maxDuration} 秒的整数。` });
+          if (happywan && mode === 'edit' && duration !== -1) return sendJson(res, 400, { error: '编辑模式须使用智能时长。' });
+          if (!(happywan && duration === -1) && (!Number.isInteger(duration) || duration < minDuration || duration > maxDuration)) return sendJson(res, 400, { error: `${model} 的视频时长必须是 ${minDuration}–${maxDuration} 秒的整数。` });
           if (body.generateAudio != null && typeof body.generateAudio !== 'boolean') return sendJson(res, 400, { error: '音频选项格式不正确。' });
           const generateAudio = body.generateAudio !== false;
           if (body.subtitleText != null && typeof body.subtitleText !== 'string') return sendJson(res, 400, { error: '字幕内容格式不正确。' });
@@ -335,28 +408,53 @@ export function createAppServer({ apiKey = process.env.VIDEO_API_KEY, baseUrl = 
                 ? '\n\n字幕要求：根据视频中的旁白自动生成同步的简体中文字幕，字幕位于画面下方，清晰易读。'
                 : '\n\n字幕要求：根据画面内容生成简洁的简体中文字幕，字幕位于画面下方，清晰易读。'
             : '';
-          const payload = {
-            model,
-            content: [
-              { type: 'text', text: `${prompt}${subtitleInstruction}` },
-              ...assets.map((asset) => {
-                const contentType = assetContentTypes[asset.role];
-                return { type: contentType, [contentType]: { url: asset.url }, role: asset.role };
+          let data;
+          let upstreamId;
+          if (provider.protocol === 'dashscope') {
+            const response = await callApi('/api/v1/services/aigc/video-generation/video-synthesis', {
+              method: 'POST',
+              headers: { 'X-DashScope-Async': 'enable', ...(assets.some(a => a.url.startsWith('oss://')) ? { 'X-DashScope-OssResourceResolve': 'enable' } : {}) },
+              body: JSON.stringify({
+                model: upstreamModel,
+                input: { ...(prompt || subtitleInstruction ? { prompt: prompt + subtitleInstruction } : {}), ...(assets.length ? { media: assets.map(({ role, url }) => ({ type: role, url })) } : {}) },
+                parameters: { reference_task_type: mode, ratio: body.ratio, resolution: resolution || '1080P', duration, audio: generateAudio },
               }),
-            ],
-            ratio: body.ratio,
-            duration,
-            generate_audio: generateAudio,
-            ...(resolution ? { resolution } : {}),
-            ...(model.startsWith('MiniMax') ? { aigc_watermark: false } : { watermark: false }),
-          };
-          const response = await callApi('/v1/videos', { method: 'POST', body: JSON.stringify(payload), signal: AbortSignal.timeout(180_000) });
-          const data = await response.json();
+              signal: AbortSignal.timeout(180_000),
+            }, provider.id);
+            const result = await response.json();
+            data = happywanTask(result);
+            upstreamId = result.output.task_id;
+          } else {
+            const payload = {
+              model: upstreamModel,
+              content: [
+                { type: 'text', text: `${prompt}${subtitleInstruction}` },
+                ...assets.map((asset) => {
+                  const contentType = assetContentTypes[asset.role];
+                  return { type: contentType, [contentType]: { url: asset.url }, role: asset.role };
+                }),
+              ],
+              ratio: body.ratio,
+              duration,
+              generate_audio: generateAudio,
+              ...(resolution ? { resolution } : {}),
+              ...(model.startsWith('MiniMax') ? { aigc_watermark: false } : { watermark: false }),
+            };
+            const response = await callApi('/v1/videos', { method: 'POST', body: JSON.stringify(payload), signal: AbortSignal.timeout(180_000) }, provider.id);
+            data = await response.json();
+          }
+          if (provider.id !== 'ait') {
+            upstreamId ??= taskId(data);
+            if (!upstreamId) return sendJson(res, 502, { error: '服务商未返回任务 ID。' });
+            data = { id: provider.id + '_' + Buffer.from(upstreamId).toString('base64url'), status: taskStatus(data), error: taskError(data) };
+          }
           const id = taskId(data);
           if (id) {
             const now = new Date().toISOString();
             await recordStatus(id, data, {
-              model,
+              provider: provider.id, protocol: provider.protocol,
+              ...(upstreamId ? { upstreamId } : {}),
+              model: upstreamModel,
               duration,
               ratio: body.ratio,
               generateAudio,
@@ -369,13 +467,19 @@ export function createAppServer({ apiKey = process.env.VIDEO_API_KEY, baseUrl = 
         const match = url.pathname.match(/^\/api\/videos\/([A-Za-z0-9_-]+)(\/content)?$/);
         if (match && req.method === 'GET') {
           const [, id, content] = match;
-          if (!content) {
-            return sendJson(res, 200, await fetchAndRecordStatus(id));
+          const record = (await taskStore.list()).find((item) => item.id === id);
+          if (!content) return sendJson(res, 200, await fetchAndRecordStatus(id, record));
+          const headers = req.headers.range ? { Range: req.headers.range } : {};
+          let response;
+          if (isDashscopeTask(record)) {
+            const result = await happywanResult(record);
+            const videoUrl = result.output?.video_url;
+            if (!videoUrl?.startsWith('https://')) return sendJson(res, 404, { error: '视频尚不可用或已过期。' });
+            response = await fetchImpl(videoUrl, { headers });
+            if (!response.ok) return sendJson(res, response.status, { error: 'HappyWan 视频下载失败，链接可能已过期。' });
+          } else {
+            response = await callApi(`/v1/videos/${encodeURIComponent(record?.upstreamId || id)}/content`, { signal: false, headers }, record?.provider);
           }
-          const response = await callApi(`/v1/videos/${id}/content`, {
-            signal: false,
-            headers: req.headers.range ? { Range: req.headers.range } : {},
-          });
           res.writeHead(response.status, {
             'Content-Type': response.headers.get('content-type') || 'video/mp4',
             'Content-Disposition': url.searchParams.has('download') ? `attachment; filename="video-${id}.mp4"` : 'inline',

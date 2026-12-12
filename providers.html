@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b0c10">
+  <title>模型服务商 · 映刻</title>
+  <link rel="stylesheet" href="/admin.css">
+  <script type="module" src="/providers.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="/"><span class="brand-mark">◇</span><span>映刻<span class="dot">.</span></span></a>
+    <span class="nav-label">工作台</span>
+    <nav>
+      <a href="/"><span>▷</span> 视频生成</a>
+      <a href="/scripts"><span>✎</span> 脚本生成</a>
+      <a href="/admin"><span>▦</span> 任务管理</a>
+      <a href="/providers" class="active" aria-current="page"><span>⚙</span> 模型服务商</a>
+    </nav>
+    <div class="side-status"><span></span>管理控制台</div>
+  </aside>
+
+  <main>
+    <header>
+      <div><span>管理控制台</span><b>/</b><strong>模型服务商</strong></div>
+      <a href="/">返回创作台 ↗</a>
+    </header>
+    <div class="content">
+      <section class="page-title">
+        <div><h1>模型服务商</h1><p>配置服务连接，管理视频和脚本生成可选的模型。</p></div>
+        <button type="button" id="addProvider" disabled>＋ 新增服务商</button>
+      </section>
+      <p role="status" id="notice">正在读取服务商…</p>
+      <div class="provider-grid" id="providers"></div>
+      <dialog id="editor" aria-labelledby="editorTitle">
+        <form class="provider" id="editForm">
+          <div class="card-head"><h2 id="editorTitle"></h2><button type="button" id="closeEditor" aria-label="关闭">×</button></div>
+          <fieldset>
+            <div id="providerFields">
+              <label>服务商名称<input name="providerName" maxlength="80"></label>
+              <label>接口协议<select name="protocol"><option value="ait">AIT 兼容视频 / OpenAI 聊天</option><option value="openai-chat">OpenAI 兼容聊天</option><option value="dashscope">HappyWan 视频（千问）</option></select></label>
+              <label>服务地址<input name="baseUrl" type="url" placeholder="https://api.example.com"></label>
+              <p class="field-hint" id="addressHint"></p>
+              <label>API Key<input name="apiKey" type="password" autocomplete="new-password"></label>
+            </div>
+            <div id="modelFields">
+              <label>模型用途<select name="type"><option value="video">视频生成</option><option value="script">脚本生成</option></select></label>
+              <label>上游模型 ID<input name="model" maxlength="120" placeholder="填写服务商提供的模型 ID"></label>
+              <label>显示名称<input name="modelName" maxlength="120" placeholder="默认使用模型 ID"></label>
+            </div>
+            <output role="status" id="formError"></output>
+            <div class="edit-actions"><button type="button" id="cancelEdit">取消</button><button type="submit" id="saveEdit">保存</button></div>
+          </fieldset>
+        </form>
+      </dialog>
+    </div>
+  </main>
+</body>
+</html>
