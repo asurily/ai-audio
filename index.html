@@ -131,6 +131,10 @@
                 <div class="select-wrap"><select id="happywanRatio"><option value="adaptive">自适应</option><option>21:9</option><option>16:9</option><option>4:3</option><option>1:1</option><option>3:4</option><option>9:16</option></select></div>
                 <label><input id="smartDuration" type="checkbox"> 智能时长（由模型决定）</label>
               </div>
+              <div class="field hidden" id="minimaxExpansionField">
+                <label for="minimaxExpansion">提示词扩写</label>
+                <div class="select-wrap"><select id="minimaxExpansion"><option value="balanced">均衡</option><option value="quality">质量优先</option><option value="disabled">关闭</option></select></div>
+              </div>
               <div class="field hidden" id="resolutionField">
                 <label for="resolution">分辨率 <span>不同模型支持的档位不同</span></label>
                 <div class="select-wrap">
@@ -143,6 +147,8 @@
               <fieldset class="ratio-field">
                 <legend>画面比例 <span>选择视频的呈现方式</span></legend>
                 <div class="ratio-options">
+                  <label class="ratio-option hidden" id="wideRatio"><input type="radio" name="ratio" value="21:9"><span class="ratio-shape landscape"></span><strong>21:9</strong><small>宽银幕</small></label>
+                  <label class="ratio-option hidden" id="adaptiveRatio"><input type="radio" name="ratio" value="adaptive"><strong>自适应</strong><small>跟随参考</small></label>
                   <label class="ratio-option"><input type="radio" name="ratio" value="16:9" checked><span class="ratio-shape landscape"></span><strong>16:9</strong><small>横屏</small></label>
                   <label class="ratio-option"><input type="radio" name="ratio" value="9:16"><span class="ratio-shape portrait"></span><strong>9:16</strong><small>竖屏</small></label>
                   <label class="ratio-option"><input type="radio" name="ratio" value="1:1"><span class="ratio-shape square"></span><strong>1:1</strong><small>方形</small></label>

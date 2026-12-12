@@ -26,6 +26,10 @@ HappyWan 支持文生视频、首尾帧、参考生成、编辑和延长。参�
 
 账号与密码摘要保存在 `.data/accounts.json`。每次登录的会话最多持续 12 小时，退出登录、重设密码或重启服务后需重新登录。
 
+## MiniMax 官方视频接口
+
+在「模型服务商」为「MiniMax 开放平台」配置 API Key，也可使用环境变量 `MINIMAX_API_KEY`。视频生成页和脚本目标模型按服务商分组。官方直连提供 H3、Highspeed、Lite 和 Max，可提交文本、首尾帧或参考素材，完成后在工作台预览和下载。H3 支持 768P 和 2K，其余三款支持 480P 和 768P。参考素材可上传文件或填写公网地址、MiniMax 文件 ID。服务端按原服务商查询任务。[创建任务](https://platform.minimax.cn/docs/api-reference/video-generation-v2-create) · [查询任务](https://platform.minimax.cn/docs/api-reference/video-generation-v2-query)
+
 ## 当前设置
 
 - 可选模型：`Doubao-Seedance-2.5`、`Doubao-Seedance-2.0`、`Doubao-Seedance-2.0-fast`、`Doubao-Seedance-2.0-mini`、`MiniMax-H3`、`MiniMax-H3-Max`，也可以填写其他已开通的模型 ID。

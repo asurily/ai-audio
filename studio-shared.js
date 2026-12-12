@@ -21,6 +21,13 @@ export function resolveTemplateMentions(text, templates) {
   return resolved;
 }
 
+export const minimaxModels = ['MiniMax-H3', 'MiniMax-H3-Highspeed', 'MiniMax-H3-Lite', 'MiniMax-H3-Max'];
+export const minimaxReferenceLimits = { reference_image: 9, reference_video: 3, reference_audio: 3 };
+export function minimaxResolutions(model) {
+  return model === 'MiniMax-H3' ? ['2K', '768P'] : ['768P', '480P'];
+}
+export function minimaxMinDuration(model) { return model === 'MiniMax-H3-Max' ? 5 : 4; }
+
 export const builtinProviders = [
   { id: 'ait', name: 'AIT', protocol: 'ait', models: [
     ...videoModels.filter(id => id !== 'happywan').map(id => ({ id, model: id, name: id, type: 'video' })),
@@ -30,6 +37,9 @@ export const builtinProviders = [
     { id: 'qianwen-happywan', model: 'happywan', name: 'HappyWan 标准版', type: 'video' },
     { id: 'qianwen-happywan-prime', model: 'happywan-prime', name: 'HappyWan Prime 优速版', type: 'video' },
   ] },
+  { id: 'minimax', name: 'MiniMax 开放平台', protocol: 'minimax-v2', models: minimaxModels.map(model => ({
+    id: 'minimax-v2-' + model, model, name: model, type: 'video',
+  })) },
   { id: 'deepseek', name: 'DeepSeek', protocol: 'openai-chat', models: [
     { id: 'deepseek-flash', model: 'deepseek-flash', name: 'DeepSeek Flash', type: 'script' },
     { id: 'deepseek-v4-pro', model: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', type: 'script' },

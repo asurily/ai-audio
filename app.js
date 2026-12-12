@@ -1,4 +1,4 @@
-import { accountStorageKey, modelOptions, videoProfile, findModel, maxVideoDuration, loadTemplates, resolveTemplateMentions as expandTemplates } from './studio-shared.js';
+import { minimaxReferenceLimits, minimaxResolutions, minimaxMinDuration, accountStorageKey, modelOptions, videoProfile, findModel, maxVideoDuration, loadTemplates, resolveTemplateMentions as expandTemplates } from './studio-shared.js';
 const $ = (id) => document.getElementById(id);
 const form = $('createForm');
 const promptInput = $('prompt');
@@ -250,7 +250,7 @@ form.addEventListener('submit', async (event) => {
     const data = await api('/api/videos', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt, model, ratio, duration, ...(happywan ? { taskType: mode } : {}), generateAudio, subtitleEnabled, subtitleText, ...(assets.length ? { assets } : {}), ...(resolutionField.classList.contains('hidden') ? {} : { resolution: resolutionSelect.value }) }),
+      body: JSON.stringify({ prompt, model, ratio, duration, ...(happywan ? { taskType: mode } : {}), ...(minimaxModel() === 'MiniMax-H3-Max' ? { promptExpansionMode: $('minimaxExpansion').value } : {}), generateAudio, subtitleEnabled, subtitleText, ...(assets.length ? { assets } : {}), ...(resolutionField.classList.contains('hidden') ? {} : { resolution: resolutionSelect.value }) }),
     });
     const id = taskId(data);
     if (!id || !/^[A-Za-z0-9_-]+$/.test(id)) throw new Error('生成服务未返回有效的任务 ID。');
@@ -310,7 +310,8 @@ function updateDuration() {
 }
 function updateDurationLimit() {
   const max = maxVideoDuration(videoProfile(providerStates, modelSelect.value === 'custom' ? customModel.value.trim() : modelSelect.value));
-  $('duration').min = isHappywan() ? '2' : '5';
+  const directModel = minimaxModel();
+  $('duration').min = directModel ? String(minimaxMinDuration(directModel)) : isHappywan() ? '2' : '5';
   $('duration').max = String(max);
   if (Number($('duration').value) > max) $('duration').value = String(max);
   $('maxDurationLabel').textContent = `最长 ${max} 秒`;
@@ -319,7 +320,7 @@ function updateDurationLimit() {
     mark.textContent = `${5 + index * 5}s`;
     return mark;
   }));
-  if (isHappywan()) $('durationMarks').firstElementChild.textContent = '2s';
+  $('durationMarks').firstElementChild.textContent = $('duration').min + 's';
   updateDuration();
 }
 $('duration').addEventListener('input', updateDuration);
@@ -363,22 +364,27 @@ const assetSlotDefs = [
 const assetFiles = new Map();
 let assetCapabilityKey = '';
 function updateResolutionField(model) {
+  $('minimaxExpansionField').classList.toggle('hidden', minimaxModel() !== 'MiniMax-H3-Max');
   const supportsResolution = Object.hasOwn(resolutionPresets, model) || model.startsWith('MiniMax');
   resolutionField.classList.toggle('hidden', !supportsResolution);
   if (!supportsResolution) return;
-  const options = resolutionPresets[model] || [['2K', '2K'], ['768P', '768P'], ['480P', '480P']];
+  const options = minimaxModel() ? minimaxResolutions(model).map(value => [value, value]) : resolutionPresets[model] || [['2K', '2K'], ['768P', '768P'], ['480P', '480P']];
   resolutionSelect.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
 }
 function modelAssetCapability(model) {
+  if (minimaxModel()) return { frames: true, references: true };
   if (assetCapabilities[model]) return assetCapabilities[model];
   if (model.startsWith('MiniMax') && model !== 'MiniMax-H3-Max') return { frames: true, references: true };
   return null;
 }
 function modelReferenceLimits(model) {
+  if (minimaxModel()) return minimaxReferenceLimits;
   return referenceLimitPresets[model] || defaultReferenceLimits;
 }
 function validateAssetFile(def, file) {
   if (isHappywan() && def.kind === 'audio' && (!/^(audio\/(mpeg|mp3|wav|x-wav))$/i.test(file.type) || file.size > 15 * 1024 * 1024)) return 'HappyWan 参考音频支持 15 MB 以内的 MP3 或 WAV。';
+  if (minimaxModel() && def.kind === 'audio' && (!/^audio\/(mpeg|mp3|wav|x-wav)$/i.test(file.type) || file.size > 15 * 1024 * 1024)) return 'MiniMax 参考音频支持 15 MB 以内的 MP3 或 WAV。';
+  if (minimaxModel() && def.kind === 'video' && (file.type !== 'video/mp4' || file.size > 50 * 1024 * 1024)) return '本地视频请选择 50 MB 以内的 MP4，MOV 请使用素材地址。';
   const limits = { image: 30 * 1024 * 1024, video: 100 * 1024 * 1024, audio: 30 * 1024 * 1024 };
   if (file.size > limits[def.kind]) return `${def.label}不能超过 ${def.kind === 'video' ? 100 : 30}MB。`;
   if (def.kind === 'image' && !/^image\/(jpe?g|png|webp|heic|heif)$/i.test(file.type)) return '图片仅支持 JPG、JPEG、PNG、WEBP、HEIC、HEIF 格式。';
@@ -399,6 +405,14 @@ function hasFrameAssets() {
 }
 function updateRatioLock() {
   const locked = hasFrameAssets();
+  const direct = minimaxModel();
+  const hasRefs = [...assetFiles].some(([role, files]) => role.startsWith('reference_') && files.length);
+  const allowAdaptive = direct && direct !== 'MiniMax-H3-Lite' && hasRefs;
+  $('wideRatio').classList.toggle('hidden', !direct);
+  $('adaptiveRatio').classList.toggle('hidden', !allowAdaptive);
+  if ((!direct && form.elements.ratio.value === '21:9') || (!allowAdaptive && form.elements.ratio.value === 'adaptive')) {
+    form.elements.ratio.value = '16:9';
+  }
   $('ratioNote').classList.toggle('hidden', !locked);
   form.querySelectorAll('input[name="ratio"]').forEach((input) => { input.disabled = locked; });
 }
@@ -408,7 +422,7 @@ function renderAssetFiles(def, slot) {
   (assetFiles.get(def.role) || []).forEach((item, index) => {
     const chip = document.createElement('span');
     chip.className = 'asset-file';
-    if (def.kind === 'image') {
+    if (def.kind === 'image' && item.dataUrl.startsWith('data:image/')) {
       const img = document.createElement('img');
       img.src = item.dataUrl;
       img.alt = item.name;
@@ -473,8 +487,35 @@ function createAssetSlot(def, limits = defaultReferenceLimits) {
     renderAssetFiles(def, slot);
     updateRatioLock();
   });
-  slot.append(head, picker, files);
+  slot.append(head, picker);
+  if (minimaxModel()) {
+    const address = document.createElement('input');
+    address.type = 'text';
+    address.className = 'custom-model';
+    address.placeholder = '公网地址或 mm_file:// 文件 ID';
+    address.setAttribute('aria-label', def.label + '地址');
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'quiet-button';
+    add.textContent = '添加地址';
+    add.onclick = () => {
+      const url = address.value.trim();
+      if (!/^(https?:\/\/[^\s/]+(?:\/[^\s]*)?|mm_file:\/\/[\w-]+)$/.test(url)) return showMessage('请填写有效的素材地址。');
+      const list = assetFiles.get(def.role) || [];
+      if (list.length >= max) return showMessage(`${def.label}最多 ${max} 个。`);
+      assetFiles.set(def.role, [...list, { name: url, dataUrl: url }]);
+      address.value = '';
+      renderAssetFiles(def, slot);
+      updateRatioLock();
+    };
+    slot.append(address, add);
+  }
+  slot.append(files);
   return slot;
+}
+function minimaxModel() {
+  const entry = findModel(providerStates, modelSelect.value, 'video');
+  return entry?.provider.protocol === 'minimax-v2' ? entry.model.model : null;
 }
 function isHappywan() {
   return findModel(providerStates, modelSelect.value, 'video')?.provider.protocol === 'dashscope';
@@ -490,7 +531,7 @@ function syncHappywanFields() {
   $('smartDuration').disabled = edit;
   if (edit) $('smartDuration').checked = true;
   form.querySelector('.duration-field').classList.toggle('hidden', active && $('smartDuration').checked);
-  promptInput.maxLength = active ? 25000 : 10000;
+  promptInput.maxLength = active ? 25000 : minimaxModel() ? 7000 : 10000;
   promptInput.required = !active;
   $('promptLimit').textContent = promptInput.maxLength;
 }
@@ -499,7 +540,7 @@ $('happywanMode').addEventListener('change', () => renderAssetArea('happywan'));
 function renderAssetArea(model) {
   syncHappywanFields();
   const capability = modelAssetCapability(model);
-  const key = isHappywan() ? 'happywan-' + $('happywanMode').value : model;
+  const key = minimaxModel() ? 'minimax-v2-' + model : isHappywan() ? 'happywan-' + $('happywanMode').value : model;
   if (key === assetCapabilityKey) return;
   assetCapabilityKey = key;
   assetFiles.clear();

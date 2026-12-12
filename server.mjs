@@ -1,6 +1,6 @@
 import { createAccounts } from './auth.mjs';
 import { configured, createProviderStore, happywanTask } from './providers.mjs';
-import { maxVideoDuration, findModel, videoProfile, builtinProviders } from './studio-shared.js';
+import { minimaxModels, minimaxReferenceLimits, minimaxResolutions, minimaxMinDuration, maxVideoDuration, findModel, videoProfile, builtinProviders } from './studio-shared.js';
 import { buildScriptMessages, parseScriptResponse, buildReviewMessages, parseReviewResponse } from './script-service.mjs';
 import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
@@ -89,7 +89,7 @@ function validAssetUrl(url, contentType, model) {
   return dataUrlPatterns[contentType].test(url);
 }
 
-function normalizeAssets(raw, model) {
+function normalizeAssets(raw, model, minimax) {
   if (raw == null) return [];
   if (!Array.isArray(raw)) throw Object.assign(new Error('素材列表格式不正确。'), { status: 400 });
   const assets = [];
@@ -97,12 +97,13 @@ function normalizeAssets(raw, model) {
     const role = typeof item?.role === 'string' ? item.role.trim() : '';
     if (!assetRoles.has(role)) throw Object.assign(new Error(`不支持的角色 ${role || '(空)'}，可用值：${[...assetRoles].join('、')}。`), { status: 400 });
     const contentType = assetContentTypes[role];
-    if (!validAssetUrl(item?.url, contentType, model)) throw Object.assign(new Error(model === 'happywan' ? '请检查素材地址、格式和大小；参考视频需使用公网或临时 OSS 地址。' : '素材地址必须是 https 链接或合法的 base64 数据。'), { status: 400 });
+    const remoteMedia = minimax && typeof item?.url === 'string' && /^(?:mm_file:\/\/[\w-]+|https?:\/\/[^\s/]+(?:\/[^\s]*)?)$/.test(item.url);
+    if (!remoteMedia && !validAssetUrl(item?.url, contentType, model)) throw Object.assign(new Error(model === 'happywan' ? '请检查素材地址、格式和大小；参考视频需使用公网或临时 OSS 地址。' : '素材地址必须是 https 链接或合法的 base64 数据。'), { status: 400 });
     assets.push({ role, url: item.url });
   }
   const counts = assets.reduce((acc, asset) => ({ ...acc, [asset.role]: (acc[asset.role] || 0) + 1 }), {});
   if (counts.first_frame > 1 || counts.last_frame > 1) throw Object.assign(new Error('首帧与尾帧图片各最多上传 1 张。'), { status: 400 });
-  const limits = referenceLimitsByModel[model] || defaultReferenceLimits;
+  const limits = minimax ? minimaxReferenceLimits : referenceLimitsByModel[model] || defaultReferenceLimits;
   for (const [role, max] of Object.entries(limits)) {
     if (counts[role] > max) {
       const noun = role === 'reference_image' ? '参考图片' : role === 'reference_video' ? '参考视频' : '参考音频';
@@ -205,6 +206,7 @@ export function createAppServer({ accountFile = join(root, '.data', 'accounts.js
   const accounts = createAccounts(accountFile);
   const providers = createProviderStore(providerFile, {
     ait: { apiKey, baseUrl: baseUrl.replace(/\/+$/, '') },
+    minimax: { apiKey: process.env.MINIMAX_API_KEY, baseUrl: 'https://api.minimax.cn' },
     deepseek: { apiKey: process.env.DEEPSEEK_API_KEY, baseUrl: 'https://api.deepseek.com' },
     qianwen: { apiKey: process.env.QIANWEN_API_KEY, baseUrl: 'https://maas.qianwenaiapi.com' },
     aliyun: { apiKey: process.env.DASHSCOPE_API_KEY, baseUrl: process.env.DASHSCOPE_BASE_URL },
@@ -262,7 +264,24 @@ export function createAppServer({ accountFile = join(root, '.data', 'accounts.js
     return response.json();
   }
 
+  async function minimaxResult(record) {
+    const response = await callApi('/v2/query/video_generation/' + encodeURIComponent(record.upstreamId), {}, record.provider);
+    const result = await response.json();
+    const task = result.task ?? result;
+    if (!['queued', 'running', 'succeeded', 'failed', 'cancelled'].includes(task?.status)) {
+      throw Object.assign(new Error('MiniMax 返回了无效的任务状态。'), { status: 502 });
+    }
+    return task;
+  }
+
   async function fetchAndRecordStatus(id, record) {
+    if (record?.protocol === 'minimax-v2') {
+      const task = await minimaxResult(record);
+      const data = { id, status: task.status, error: taskError(task) || task.message || '' };
+      if (Number.isFinite(task.duration)) data.duration = task.duration;
+      await recordStatus(id, data, data.duration ? { duration: data.duration } : {});
+      return data;
+    }
     if (isDashscopeTask(record)) {
       const data = { ...happywanTask(await happywanResult(record)), id };
       await recordStatus(id, data, {
@@ -407,7 +426,9 @@ export function createAppServer({ accountFile = join(root, '.data', 'accounts.js
           const happywan = provider.protocol === 'dashscope';
           if (!happywan && (!prompt || prompt.length > 10000)) return sendJson(res, 400, { error: '请输入 1–10000 字的画面描述。' });
           if (!model || model.length > 120) return sendJson(res, 400, { error: '请输入有效的模型 ID。' });
-          const assets = normalizeAssets(body.assets, model);
+          const minimax = provider.protocol === 'minimax-v2';
+          if (minimax && !minimaxModels.includes(model)) return sendJson(res, 400, { error: '请选择 MiniMax V2 支持的 H3 系列模型。' });
+          const assets = normalizeAssets(body.assets, model, minimax);
           const hasFrames = assets.some((asset) => asset.role === 'first_frame' || asset.role === 'last_frame');
           const references = assets.filter((asset) => asset.role.startsWith('reference_'));
           const mode = body.taskType ?? (references.length ? 'reference' : 'auto');
@@ -419,21 +440,23 @@ export function createAppServer({ accountFile = join(root, '.data', 'accounts.js
             if (mode === 'extend' && references.some(a => a.role !== 'reference_video')) return sendJson(res, 400, { error: '延长模式只接受参考视频。' });
           }
           if (references.length) {
-            if (!supportsReferences(model)) return sendJson(res, 400, { error: `${model} 不支持多模态参考素材（参考图片 / 视频 / 音频）。` });
+            if (!minimax && !supportsReferences(model)) return sendJson(res, 400, { error: `${model} 不支持多模态参考素材（参考图片 / 视频 / 音频）。` });
             if (hasFrames) return sendJson(res, 400, { error: '首尾帧图生视频与多模态参考生视频不能混用，请只保留其中一类素材。' });
-            if (model.startsWith('MiniMax') && references.every((asset) => asset.role === 'reference_audio')) return sendJson(res, 400, { error: '多模态参考不能只输入音频，至少需要一张参考图片或一个参考视频。' });
+            if (!minimax && model.startsWith('MiniMax') && references.every((asset) => asset.role === 'reference_audio')) return sendJson(res, 400, { error: '多模态参考不能只输入音频，至少需要一张参考图片或一个参考视频。' });
           }
+          const minimaxRatio = minimax && (body.ratio === '21:9' || (body.ratio === 'adaptive' && references.length && model !== 'MiniMax-H3-Lite'));
           if (hasFrames && model.startsWith('MiniMax')) {
             if (body.ratio !== 'adaptive') return sendJson(res, 400, { error: '上传首帧 / 尾帧图片时，画面比例必须使用 adaptive（跟随图片）。' });
-          } else if (!allowedRatios.has(body.ratio) && !(happywan && ['adaptive', '21:9'].includes(body.ratio))) {
+          } else if (!minimaxRatio && !allowedRatios.has(body.ratio) && !(happywan && ['adaptive', '21:9'].includes(body.ratio))) {
             return sendJson(res, 400, { error: '不支持所选画面比例。' });
           }
-          const resolution = typeof body.resolution === 'string' ? body.resolution.trim() : '';
-          const acceptedResolutions = modelResolutions[model] || allowedResolutions;
+          let resolution = typeof body.resolution === 'string' ? body.resolution.trim() : '';
+          if (minimax && !resolution) resolution = minimaxResolutions(model)[0];
+          const acceptedResolutions = minimax ? new Set(minimaxResolutions(model)) : modelResolutions[model] || allowedResolutions;
           if (resolution && !acceptedResolutions.has(resolution)) return sendJson(res, 400, { error: `${model} 不支持分辨率 ${resolution}，可用值：${[...acceptedResolutions].join('、')}。` });
           const duration = Number(body.duration);
           const maxDuration = maxVideoDuration(model);
-          const minDuration = modelMinDuration[model] || 1;
+          const minDuration = minimax ? minimaxMinDuration(model) : modelMinDuration[model] || 1;
           if (happywan && mode === 'edit' && duration !== -1) return sendJson(res, 400, { error: '编辑模式须使用智能时长。' });
           if (!(happywan && duration === -1) && (!Number.isInteger(duration) || duration < minDuration || duration > maxDuration)) return sendJson(res, 400, { error: `${model} 的视频时长必须是 ${minDuration}–${maxDuration} 秒的整数。` });
           if (body.generateAudio != null && typeof body.generateAudio !== 'boolean') return sendJson(res, 400, { error: '音频选项格式不正确。' });
@@ -478,9 +501,17 @@ export function createAppServer({ accountFile = join(root, '.data', 'accounts.js
               duration,
               generate_audio: generateAudio,
               ...(resolution ? { resolution } : {}),
-              ...(model.startsWith('MiniMax') ? { aigc_watermark: false } : { watermark: false }),
+              ...(minimax ? {}
+                : model.startsWith('MiniMax') ? { aigc_watermark: false } : { watermark: false }),
             };
-            const response = await callApi('/v1/videos', { method: 'POST', body: JSON.stringify(payload), signal: AbortSignal.timeout(180_000) }, provider.id);
+            if (minimax && [...payload.content[0].text].length > 7000) return sendJson(res, 400, { error: 'MiniMax 提示词含字幕与模板展开后最多 7000 字。' });
+            if (minimax && body.promptExpansionMode != null) {
+              if (model !== 'MiniMax-H3-Max' || !['disabled', 'balanced', 'quality'].includes(body.promptExpansionMode)) return sendJson(res, 400, { error: '无效的 MiniMax Max 提示词扩写选项。' });
+              payload.extra = { prompt_expansion_mode: body.promptExpansionMode };
+            }
+            const encoded = JSON.stringify(payload);
+            if (minimax && Buffer.byteLength(encoded) > 64 * 1024 * 1024) return sendJson(res, 413, { error: 'MiniMax 请求最多 64 MB，请使用素材链接。' });
+            const response = await callApi(minimax ? '/v2/video_generation' : '/v1/videos', { method: 'POST', body: encoded, signal: AbortSignal.timeout(180_000) }, provider.id);
             data = await response.json();
           }
           if (provider.id !== 'ait') {
@@ -511,12 +542,12 @@ export function createAppServer({ accountFile = join(root, '.data', 'accounts.js
           if (!content) return sendJson(res, 200, await fetchAndRecordStatus(id, record));
           const headers = req.headers.range ? { Range: req.headers.range } : {};
           let response;
-          if (isDashscopeTask(record)) {
-            const result = await happywanResult(record);
-            const videoUrl = result.output?.video_url;
+          if (isDashscopeTask(record) || record?.protocol === 'minimax-v2') {
+            const videoUrl = record.protocol === 'minimax-v2'
+              ? (await minimaxResult(record)).content?.url : (await happywanResult(record)).output?.video_url;
             if (!videoUrl?.startsWith('https://')) return sendJson(res, 404, { error: '视频尚不可用或已过期。' });
             response = await fetchImpl(videoUrl, { headers });
-            if (!response.ok) return sendJson(res, response.status, { error: 'HappyWan 视频下载失败，链接可能已过期。' });
+            if (!response.ok) return sendJson(res, response.status, { error: '视频下载失败，链接可能已过期。' });
           } else {
             response = await callApi(`/v1/videos/${encodeURIComponent(record?.upstreamId || id)}/content`, { signal: false, headers }, record?.provider);
           }

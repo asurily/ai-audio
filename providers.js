@@ -62,6 +62,10 @@ async function refresh(message = '') {
 }
 
 function addressHint() {
+  if (fields.protocol.value === 'minimax-v2') {
+    $('addressHint').textContent = 'MiniMax 国内服务地址为 https://api.minimax.cn。';
+    return;
+  }
   if (fields.protocol.value === 'openai-chat') {
     $('addressHint').textContent = '填写聊天 API 的基础地址，系统会追加 /chat/completions。';
     return;
@@ -88,7 +92,7 @@ function edit(kind, provider, model) {
   fields.model.value = model?.model || '';
   fields.modelName.value = model?.name || '';
   fields.type.value = model?.type || (provider?.protocol === 'openai-chat' ? 'script' : 'video');
-  fields.type.disabled = Boolean(model) || ['dashscope', 'openai-chat'].includes(provider?.protocol);
+  fields.type.disabled = Boolean(model) || ['dashscope', 'minimax-v2', 'openai-chat'].includes(provider?.protocol);
   $('formError').textContent = '';
   addressHint();
   $('editor').showModal();

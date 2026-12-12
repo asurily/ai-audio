@@ -513,3 +513,72 @@ test('千问 HappyWan Prime 按任务模式提交，按上游 ID 查询并读取
   status = 'UNKNOWN';
   assert.match((await poll()).error, /24 小时/);
 });
+
+test('MiniMax 官方 V2 按模型提交、校验参数，查询和下载均使用原服务商', async t => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'minimax-v2-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const payloads = [];
+  const mediaUrl = 'https://cdn.example/video.mp4';
+  let status = 'running';
+  const app = createAppServer({
+    providerFile: join(dir, 'providers.json'), apiKey: 'ait-test', taskStore: createMemoryTaskStore(),
+    async fetchImpl(url, options) {
+      if (url === mediaUrl) {
+        assert.deepEqual(options.headers, { Range: 'bytes=0-2' });
+        return new Response('mp4', { status: 206, headers: { 'content-range': 'bytes 0-2/9' } });
+      }
+      assert.equal(options.headers.Authorization, 'Bearer official-test');
+      if (options.method === 'POST') {
+        assert.equal(url, 'https://api.minimax.cn/v2/video_generation');
+        payloads.push(JSON.parse(options.body));
+        return Response.json({ task_id: String(payloads.length) });
+      }
+      assert.equal(url, 'https://api.minimax.cn/v2/query/video_generation/4');
+      return Response.json({ task: { id: '4', status, duration: 7, content: { url: mediaUrl },
+        ...(status === 'failed' ? { error: { message: '素材格式错误' } } : {}) } });
+    },
+  });
+  const url = await listen(app);
+  t.after(() => close(app));
+  const configured = await fetch(url + '/api/providers/minimax', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ apiKey: 'official-test' }) });
+  assert.equal(configured.status, 200);
+  const catalog = (await (await fetch(url + '/api/catalog')).json()).items;
+  const models = catalog.find(p => p.id === 'minimax').models;
+  assert.deepEqual(models.map(m => m.model), ['MiniMax-H3', 'MiniMax-H3-Highspeed', 'MiniMax-H3-Lite', 'MiniMax-H3-Max']);
+  const submit = (model, extra) => fetch(url + '/api/videos', { method: 'POST', body: JSON.stringify({ model: model.id, prompt: '测试', duration: 7, ratio: '21:9', generateAudio: false, ...extra }) });
+  let id;
+  for (const model of models) {
+    const isMax = model.model.endsWith('-Max');
+    const response = await submit(model, isMax ? { promptExpansionMode: 'quality', assets: [{ role: 'reference_image', url: 'mm_file://42' }] } : {});
+    assert.equal(response.status, 200);
+    id = (await response.json()).id;
+    const payload = payloads.at(-1);
+    assert.equal(payload.model, model.model);
+    assert.equal(payload.resolution, model.model === 'MiniMax-H3' ? '2K' : '768P');
+    assert.equal(payload.generate_audio, false);
+    if (isMax) {
+      assert.deepEqual(payload.extra, { prompt_expansion_mode: 'quality' });
+      assert.deepEqual(payload.content[1], { type: 'image_url', image_url: { url: 'mm_file://42' }, role: 'reference_image' });
+    }
+  }
+  assert.equal((await submit(models[2], { resolution: '2K' })).status, 400);
+  assert.equal((await submit(models[3], { duration: 4 })).status, 400);
+  assert.equal((await submit(models[0], { ratio: 'adaptive' })).status, 400);
+  assert.equal((await submit(models[2], { ratio: 'adaptive', assets: [{ role: 'reference_video', url: mediaUrl }] })).status, 400);
+  assert.equal((await submit(models[0], { prompt: '字'.repeat(7001) })).status, 400);
+  const poll = async () => (await (await fetch(url + '/api/videos/' + id)).json());
+  assert.equal((await poll()).status, 'running');
+  status = 'failed';
+  assert.equal((await poll()).error, '素材格式错误');
+  status = 'cancelled';
+  assert.equal((await poll()).status, 'cancelled');
+  status = 'succeeded';
+  assert.equal((await poll()).duration, 7);
+  const video = await fetch(url + '/api/videos/' + id + '/content?download=1', { headers: { Range: 'bytes=0-2' } });
+  assert.equal(video.status, 206);
+  assert.equal(video.headers.get('content-range'), 'bytes 0-2/9');
+  assert.equal(await video.text(), 'mp4');
+});

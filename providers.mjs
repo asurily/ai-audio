@@ -58,9 +58,9 @@ export function createProviderStore(path, defaults) {
         if (id && !previous) fail('服务商不存在。', 404);
         const name = requiredText(body?.name ?? previous?.name, '服务商名称', 80);
         const protocol = body?.protocol ?? previous?.protocol;
-        if (!['ait', 'dashscope', 'openai-chat'].includes(protocol)) fail('请选择支持的接口协议。');
+        if (!['ait', 'dashscope', 'minimax-v2', 'openai-chat'].includes(protocol)) fail('请选择支持的接口协议。');
         if (protocol === 'openai-chat' && previous?.models.some(item => item.type === 'video')) fail('该服务商有视频模型，需要使用兼容视频接口的协议。');
-        if (protocol === 'dashscope' && previous?.models.some(item => item.type === 'script')) fail('该服务商有脚本模型，需要使用兼容聊天接口的协议。');
+        if (['dashscope', 'minimax-v2'].includes(protocol) && previous?.models.some(item => item.type === 'script')) fail('该服务商有脚本模型，需要使用兼容聊天接口的协议。');
         if (items.some(item => item.id !== id && item.name === name)) fail('服务商名称已存在。', 409);
         const address = requiredText(body?.baseUrl ?? previous?.baseUrl, '服务地址', 2048);
         let url;
@@ -89,7 +89,7 @@ export function createProviderStore(path, defaults) {
         if (id && !previous) fail('模型不存在。', 404);
         const model = requiredText(body?.model, '上游模型 ID', 120);
         const name = requiredText(body?.name || model, '模型名称', 120);
-        if (!['video', 'script'].includes(body.type) || (provider.protocol === 'openai-chat' && body.type !== 'script') || (provider.protocol === 'dashscope' && body.type !== 'video')) fail('模型用途与服务商协议不匹配。');
+        if (!['video', 'script'].includes(body.type) || (provider.protocol === 'openai-chat' && body.type !== 'script') || (['dashscope', 'minimax-v2'].includes(provider.protocol) && body.type !== 'video')) fail('模型用途与服务商协议不匹配。');
         if (previous && previous.type !== body.type) fail('已保存模型的用途不可更改。');
         if (provider.models.some(item => item.id !== id && item.model === model && item.type === body.type)) fail('此服务商已添加该模型。', 409);
         const entry = { id: id || 'model-' + randomUUID(), model, name, type: body.type };
