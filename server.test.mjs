@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { createAppServer, createMemoryTaskStore } from './server.mjs';
+import { createAppServer, createMemoryTaskStore, signedInFetch as fetch } from './test-support/signed-in.mjs';
 
 function createTestApp(options) {
   return createAppServer({ ...options, taskStore: createMemoryTaskStore() });

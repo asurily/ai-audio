@@ -1,4 +1,4 @@
-import { builtinProviders, modelOptions, videoProfile, findModel, maxVideoDuration, loadTemplates, resolveTemplateMentions as expandTemplates } from './studio-shared.js';
+import { accountStorageKey, builtinProviders, modelOptions, videoProfile, findModel, maxVideoDuration, loadTemplates, resolveTemplateMentions as expandTemplates } from './studio-shared.js';
 const $ = (id) => document.getElementById(id);
 const form = $('createForm');
 const promptInput = $('prompt');
@@ -26,7 +26,7 @@ const examples = [
 let exampleIndex = 0;
 
 function persistTemplates() {
-  localStorage.setItem('subjectTemplates', JSON.stringify(templates));
+  localStorage.setItem(accountStorageKey('subjectTemplates'), JSON.stringify(templates));
 }
 
 function insertTemplateMention(name, replaceStart = null) {
@@ -196,8 +196,8 @@ async function pollTask() {
     if (Number.isFinite(data.duration) && data.duration > 0) currentDuration = data.duration;
     if (['completed', 'succeeded', 'success', 'done'].includes(status)) {
       stopPolling();
-      sessionStorage.removeItem('videoTaskId');
-      sessionStorage.removeItem('videoTask');
+      sessionStorage.removeItem(accountStorageKey('videoTaskId'));
+      sessionStorage.removeItem(accountStorageKey('videoTask'));
       const src = `/api/videos/${encodeURIComponent(currentTaskId)}/content`;
       player.src = src;
       $('downloadButton').href = `${src}?download=1`;
@@ -205,8 +205,8 @@ async function pollTask() {
       setView('done');
     } else if (['failed', 'error', 'canceled', 'cancelled'].includes(status)) {
       stopPolling();
-      sessionStorage.removeItem('videoTaskId');
-      sessionStorage.removeItem('videoTask');
+      sessionStorage.removeItem(accountStorageKey('videoTaskId'));
+      sessionStorage.removeItem(accountStorageKey('videoTask'));
       setView('error', errorText(data));
     } else {
       const label = status === 'queued' || status === 'pending' ? '任务已排队，等待开始' : 'AI 正在生成画面';
@@ -255,7 +255,7 @@ form.addEventListener('submit', async (event) => {
     const id = taskId(data);
     if (!id || !/^[A-Za-z0-9_-]+$/.test(id)) throw new Error('生成服务未返回有效的任务 ID。');
     currentTaskId = id;
-    sessionStorage.setItem('videoTask', JSON.stringify({ id, duration, generateAudio }));
+    sessionStorage.setItem(accountStorageKey('videoTask'), JSON.stringify({ id, duration, generateAudio }));
     schedulePoll(1000);
   } catch (error) {
     setView('error', `提交失败：${error.message}`);
@@ -569,7 +569,7 @@ async function initialize() {
   updateResolutionField(videoProfile(providerStates, modelSelect.value));
   renderAssetArea(videoProfile(providerStates, modelSelect.value));
   try {
-    const draft = JSON.parse(sessionStorage.getItem('scriptVideoDraft') || 'null');
+    const draft = JSON.parse(sessionStorage.getItem(accountStorageKey('scriptVideoDraft')) || 'null');
     if (draft && typeof draft.prompt === 'string' && typeof draft.model === 'string') {
       modelSelect.value = findModel(providerStates, draft.model, 'video')?.model.id || 'custom';
       customModel.value = draft.model;
@@ -578,18 +578,18 @@ async function initialize() {
       promptInput.dispatchEvent(new Event('input'));
       $('duration').value = String(Math.min(maxVideoDuration(videoProfile(providerStates, draft.model)), Number(draft.duration) || 15));
       updateDuration();
-      sessionStorage.removeItem('scriptVideoDraft');
+      sessionStorage.removeItem(accountStorageKey('scriptVideoDraft'));
     }
   } catch { showMessage('脚本草稿读取失败，请返回脚本页重新使用。'); }
-  let savedId = sessionStorage.getItem('videoTaskId');
-  const savedTask = sessionStorage.getItem('videoTask');
+  let savedId = sessionStorage.getItem(accountStorageKey('videoTaskId'));
+  const savedTask = sessionStorage.getItem(accountStorageKey('videoTask'));
   if (savedTask) {
     try {
       const parsed = JSON.parse(savedTask);
       savedId = parsed.id;
       currentDuration = Number(parsed.duration) || 10;
       currentGenerateAudio = parsed.generateAudio !== false;
-    } catch { sessionStorage.removeItem('videoTask'); }
+    } catch { sessionStorage.removeItem(accountStorageKey('videoTask')); }
   }
   if (savedId && /^[A-Za-z0-9_-]+$/.test(savedId)) {
     currentTaskId = savedId;

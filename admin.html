@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html data-account="{{username}}" lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,7 +7,7 @@
   <title>任务管理 · 映刻</title>
   <link rel="stylesheet" href="/admin.css">
   <script src="/admin.js" defer></script>
-</head>
+<link rel="stylesheet" href="/account.css"></head>
 <body>
   <aside class="sidebar">
     <a class="brand" href="/"><span class="brand-mark">◇</span><span>映刻<span class="dot">.</span></span></a>
@@ -16,8 +16,9 @@
       <a href="/"><span>▷</span> 视频生成</a>
       <a href="/scripts"><span>✎</span> 脚本生成</a>
       <a href="/admin" class="active"><span>▦</span> 任务管理<i></i></a>
-      <a href="/providers"><span>⚙</span> 模型服务商</a>
-    </nav>
+      <!-- admin --><a href="/providers"><span>⚙</span> 模型服务商</a><!-- endadmin -->
+    <!-- admin --><a class="" href="/people"><span>♙</span> 人员管理</a><!-- endadmin -->
+      </nav>
     <div class="side-status"><span></span>管理控制台</div>
   </aside>
 
@@ -25,7 +26,11 @@
     <header>
       <div><span>管理控制台</span><b>/</b><strong>视频任务</strong></div>
       <a href="/">返回创作台 ↗</a>
-    </header>
+    <details class="account-menu"><summary>{{username}} ▾</summary><div class="account-links">
+       <a href="/">视频生成</a><a href="/scripts">脚本生成</a><a href="/admin">任务管理</a>
+       <!-- admin --><a href="/providers">模型服务商</a><a href="/people">人员管理</a><!-- endadmin -->
+       <form method="post" action="/logout"><button>退出登录</button></form>
+       </div></details></header>
     <div class="content">
       <section class="page-title">
         <div><span>ADMIN / VIDEO TASKS</span><h1>视频生成任务</h1><p>查看任务状态、生成耗时，并下载已完成的视频。</p></div>

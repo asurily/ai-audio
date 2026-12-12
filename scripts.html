@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>脚本生成 · 映刻</title><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/scripts.css"><script type="module" src="/scripts.js"></script></head>
+<html data-account="{{username}}" lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>脚本生成 · 映刻</title><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/scripts.css"><script type="module" src="/scripts.js"></script><link rel="stylesheet" href="/account.css"></head>
 <body><div class="app-shell">    <aside class="sidebar">
       <a class="brand" href="/" aria-label="映刻首页">
         <span class="brand-mark"><span></span><span></span><span></span></span>
@@ -17,7 +17,8 @@
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.5"/><rect x="14" y="3" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.5"/><rect x="3" y="14" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.5"/><rect x="14" y="14" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.5"/></svg>
           任务管理
         </a>
-        <a class="nav-item secondary" href="/providers"><span aria-hidden="true">⚙</span> 模型服务商</a>
+        <!-- admin --><a class="nav-item secondary" href="/providers"><span aria-hidden="true">⚙</span> 模型服务商</a><!-- endadmin -->
+      <!-- admin --><a class="nav-item secondary" href="/people"><span>♙</span> 人员管理</a><!-- endadmin -->
       </nav>
       <div class="sidebar-spacer"></div>
       <div class="sidebar-bottom">
@@ -27,7 +28,11 @@
     </aside>
 
 
-<main class="main"><header class="topbar"><div class="crumbs"><span>创作空间</span><span class="slash">/</span><strong>脚本生成</strong></div><a href="/">视频生成 ↗</a></header>
+<main class="main"><header class="topbar"><div class="crumbs"><span>创作空间</span><span class="slash">/</span><strong>脚本生成</strong></div><a href="/">视频生成 ↗</a><details class="account-menu"><summary>{{username}} ▾</summary><div class="account-links">
+       <a href="/">视频生成</a><a href="/scripts">脚本生成</a><a href="/admin">任务管理</a>
+       <!-- admin --><a href="/providers">模型服务商</a><a href="/people">人员管理</a><!-- endadmin -->
+       <form method="post" action="/logout"><button>退出登录</button></form>
+       </div></details></header>
 <div class="workspace"><section class="intro"><div class="eyebrow"><span class="eyebrow-line"></span> 从一个想法，到每一个镜头</div><h1>先写故事，<em>再让画面发生。</em></h1><p>描述想拍的画面，拆解镜头与运镜，通过多轮讨论打磨脚本。</p></section>
 <div class="script-grid"><section class="creator-panel"><div class="section-heading"><div><span class="section-index">01 / DIRECT</span><h2>导演工作台</h2></div><button type="button" class="quiet-button" id="newDiscussion">新讨论 ＋</button></div>
 <form id="scriptForm">

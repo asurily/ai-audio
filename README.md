@@ -20,6 +20,12 @@ npm run dev
 
 HappyWan 支持文生视频、首尾帧、参考生成、编辑和延长。参考视频通过公网或临时 OSS 地址提交。编辑使用自适应比例和智能时长，延长仅接受参考视频。任务和下载链接有效期为 24 小时，请在有效期内保存成片。[创建任务](https://platform.qianwenai.com/docs/api-reference/video-generation/happywan-video/create-task) · [查询结果](https://platform.qianwenai.com/docs/api-reference/video-generation/happywan-video/query-result)
 
+## 登录与人员管理
+
+工作台从 `/login` 登录，初始管理员账号为 `admin`。在账号菜单或侧栏进入「人员管理」可创建账号、分配角色和重设密码。普通用户可以使用视频生成、脚本生成和共享的任务管理页，管理员还可以管理服务商和人员。
+
+账号与密码摘要保存在 `.data/accounts.json`。每次登录的会话最多持续 12 小时，退出登录、重设密码或重启服务后需重新登录。
+
 ## 当前设置
 
 - 可选模型：`Doubao-Seedance-2.5`、`Doubao-Seedance-2.0`、`Doubao-Seedance-2.0-fast`、`Doubao-Seedance-2.0-mini`、`MiniMax-H3`、`MiniMax-H3-Max`，也可以填写其他已开通的模型 ID。

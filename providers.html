@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html data-account="{{username}}" lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,7 +7,7 @@
   <title>模型服务商 · 映刻</title>
   <link rel="stylesheet" href="/admin.css">
   <script type="module" src="/providers.js" defer></script>
-</head>
+<link rel="stylesheet" href="/account.css"></head>
 <body>
   <aside class="sidebar">
     <a class="brand" href="/"><span class="brand-mark">◇</span><span>映刻<span class="dot">.</span></span></a>
@@ -16,8 +16,9 @@
       <a href="/"><span>▷</span> 视频生成</a>
       <a href="/scripts"><span>✎</span> 脚本生成</a>
       <a href="/admin"><span>▦</span> 任务管理</a>
-      <a href="/providers" class="active" aria-current="page"><span>⚙</span> 模型服务商</a>
-    </nav>
+      <!-- admin --><a href="/providers" class="active" aria-current="page"><span>⚙</span> 模型服务商</a><!-- endadmin -->
+    <!-- admin --><a class="" href="/people"><span>♙</span> 人员管理</a><!-- endadmin -->
+      </nav>
     <div class="side-status"><span></span>管理控制台</div>
   </aside>
 
@@ -25,7 +26,11 @@
     <header>
       <div><span>管理控制台</span><b>/</b><strong>模型服务商</strong></div>
       <a href="/">返回创作台 ↗</a>
-    </header>
+    <details class="account-menu"><summary>{{username}} ▾</summary><div class="account-links">
+       <a href="/">视频生成</a><a href="/scripts">脚本生成</a><a href="/admin">任务管理</a>
+       <!-- admin --><a href="/providers">模型服务商</a><a href="/people">人员管理</a><!-- endadmin -->
+       <form method="post" action="/logout"><button>退出登录</button></form>
+       </div></details></header>
     <div class="content">
       <section class="page-title">
         <div><h1>模型服务商</h1><p>配置服务连接，管理视频和脚本生成可选的模型。</p></div>

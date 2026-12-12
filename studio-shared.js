@@ -1,9 +1,13 @@
 export const videoModels = ['Doubao-Seedance-2.5', 'Doubao-Seedance-2.0', 'Doubao-Seedance-2.0-fast', 'Doubao-Seedance-2.0-mini', 'MiniMax-H3', 'MiniMax-H3-Max', 'happywan'];
 export const scriptModels = ['deepseek-v4.1-flash', 'qwen3.8-flash', 'doubao-seed-2.1-turbo'];
 export function maxVideoDuration(model) { if (model === 'happywan') return 45; return model === 'Doubao-Seedance-2.5' ? 30 : 15; }
+export function accountStorageKey(key) {
+  const username = document.documentElement.dataset.account;
+  return username === 'admin' ? key : username + ':' + key;
+}
 export function loadTemplates() {
   try {
-    const value = JSON.parse(localStorage.getItem('subjectTemplates') || '[]');
+    const value = JSON.parse(localStorage.getItem(accountStorageKey('subjectTemplates')) || '[]');
     return Array.isArray(value) ? value.filter((item) => item && typeof item.name === 'string' && typeof item.description === 'string') : [];
   } catch { return []; }
 }

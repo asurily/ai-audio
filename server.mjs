@@ -1,8 +1,9 @@
+import { createAccounts } from './auth.mjs';
 import { configured, createProviderStore, happywanTask } from './providers.mjs';
 import { maxVideoDuration, findModel, videoProfile } from './studio-shared.js';
 import { buildScriptMessages, parseScriptResponse, buildReviewMessages, parseReviewResponse } from './script-service.mjs';
 import { createServer } from 'node:http';
-import { readFile, existsSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile as readFileAsync, rename, writeFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +13,11 @@ const root = dirname(fileURLToPath(import.meta.url));
 if (existsSync(join(root, '.env'))) process.loadEnvFile(join(root, '.env'));
 
 const assets = new Map([
+  ['/login', ['login.html', 'text/html; charset=utf-8']],
+  ['/login.js', ['login.js', 'text/javascript; charset=utf-8']],
+  ['/account.css', ['account.css', 'text/css; charset=utf-8']],
+  ['/people', ['people.html', 'text/html; charset=utf-8']],
+  ['/people.js', ['people.js', 'text/javascript; charset=utf-8']],
   ['/providers', ['providers.html', 'text/html; charset=utf-8']],
   ['/providers.js', ['providers.js', 'text/javascript; charset=utf-8']],
   ['/scripts', ['scripts.html', 'text/html; charset=utf-8']],
@@ -185,17 +191,18 @@ function sendJson(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-async function readJson(req) {
+async function readJson(req, limit = maxBodyLength) {
   let body = '';
   for await (const chunk of req) {
     body += chunk;
-    if (body.length > maxBodyLength) throw Object.assign(new Error('请求内容过大，请减小素材体积。'), { status: 413 });
+    if (body.length > limit) throw Object.assign(new Error('请求内容过大，请减小素材体积。'), { status: 413 });
   }
   try { return JSON.parse(body); }
   catch { throw Object.assign(new Error('请求格式不正确'), { status: 400 }); }
 }
 
-export function createAppServer({ apiKey = process.env.VIDEO_API_KEY, baseUrl = process.env.VIDEO_API_BASE_URL || 'https://openapi-ait.ke.com', providerFile = join(root, '.data', 'providers.json'), fetchImpl = fetch, taskStore = createFileTaskStore(join(root, '.data', 'video-tasks.json')) } = {}) {
+export function createAppServer({ accountFile = join(root, '.data', 'accounts.json'), apiKey = process.env.VIDEO_API_KEY, baseUrl = process.env.VIDEO_API_BASE_URL || 'https://openapi-ait.ke.com', providerFile = join(root, '.data', 'providers.json'), fetchImpl = fetch, taskStore = createFileTaskStore(join(root, '.data', 'video-tasks.json')) } = {}) {
+  const accounts = createAccounts(accountFile);
   const providers = createProviderStore(providerFile, {
     ait: { apiKey, baseUrl: baseUrl.replace(/\/+$/, '') },
     deepseek: { apiKey: process.env.DEEPSEEK_API_KEY, baseUrl: 'https://api.deepseek.com' },
@@ -272,9 +279,36 @@ export function createAppServer({ apiKey = process.env.VIDEO_API_KEY, baseUrl = 
   return createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     try {
+      const path = url.pathname;
+      if (!['GET', 'HEAD'].includes(req.method) && (req.headers['sec-fetch-site'] === 'cross-site' ||
+        (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host))) {
+        return sendJson(res, 403, { error: '请求来源无效。' });
+      }
+      const redirect = location => { res.writeHead(303, { Location: location, 'Cache-Control': 'no-store' }); res.end(); };
+      if (path === '/api/login' && req.method === 'POST') {
+        if (!req.headers['content-type']?.startsWith('application/json')) return sendJson(res, 415, { error: '请使用登录表单。' });
+        return sendJson(res, 200, await accounts.login(req, res, await readJson(req, 4096)));
+      }
+      const account = await accounts.current(req);
+      const publicPage = ['/login', '/login.js', '/account.css'].includes(path) && req.method === 'GET';
+      if (!account && !publicPage) {
+        if (path.startsWith('/api/')) return sendJson(res, 401, { error: '请先登录。' });
+        return redirect('/login');
+      }
+      if (account && path === '/login') return redirect('/');
+      if (path === '/logout' && req.method === 'POST') { accounts.logout(req, res); return redirect('/login'); }
+      const management = ['/providers', '/providers.js', '/people', '/people.js'].includes(path) || /^\/api\/(providers|people)(\/|$)/.test(path);
+      if (management && account?.role !== 'admin') {
+        if (!path.startsWith('/api/')) return redirect('/');
+        return sendJson(res, 403, { error: '此操作需要管理员权限。' });
+      }
+      if (path === '/api/people' && req.method === 'GET') return sendJson(res, 200, { items: await accounts.list() });
+      if (path === '/api/people' && req.method === 'POST') return sendJson(res, 201, await accounts.save(null, await readJson(req, 4096)));
+      const person = path.match(/^\/api\/people\/([^/]+)$/);
+      if (person && req.method === 'PUT') return sendJson(res, 200, await accounts.save(decodeURIComponent(person[1]), await readJson(req, 4096)));
       if (req.method === 'GET' && ['/api/providers', '/api/catalog'].includes(url.pathname)) {
         const items = (await providers.list()).map(({ id, name, protocol, models, baseUrl, apiKey }) => ({
-          id, baseUrl: baseUrl || '', configured: configured({ baseUrl, apiKey }),
+          id, ...(account.role === 'admin' ? { baseUrl: baseUrl || '' } : {}), configured: configured({ baseUrl, apiKey }),
           ...(url.pathname === '/api/catalog' ? { name, protocol, models } : {}),
         }));
         return sendJson(res, 200, { items });
@@ -497,11 +531,13 @@ export function createAppServer({ apiKey = process.env.VIDEO_API_KEY, baseUrl = 
 
       if (req.method === 'GET' && assets.has(url.pathname)) {
         const [filename, type] = assets.get(url.pathname);
-        readFile(join(root, filename), (error, content) => {
-          if (error) return sendJson(res, 500, { error: '页面加载失败。' });
-          res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache' });
-          res.end(content);
-        });
+        let content = await readFileAsync(join(root, filename));
+        if (type.startsWith('text/html') && account) {
+          content = content.toString().replace(/<!-- admin -->([\s\S]*?)<!-- endadmin -->/g, (_, html) => account.role === 'admin' ? html : '')
+            .replaceAll('{{username}}', account.username);
+        }
+        res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'private, no-store' });
+        res.end(content);
         return;
       }
       sendJson(res, 404, { error: '页面不存在。' });

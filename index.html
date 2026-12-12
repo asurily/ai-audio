@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html data-account="{{username}}" lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,7 +7,7 @@
   <title>映刻 · AI 视频创作</title>
   <link rel="stylesheet" href="/styles.css">
   <script src="/app.js" type="module"></script>
-</head>
+<link rel="stylesheet" href="/account.css"></head>
 <body>
   <div class="app-shell">
     <aside class="sidebar">
@@ -27,7 +27,8 @@
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.5"/><rect x="14" y="3" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.5"/><rect x="3" y="14" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.5"/><rect x="14" y="14" width="7" height="7" rx="2" stroke="currentColor" stroke-width="1.5"/></svg>
           任务管理
         </a>
-        <a class="nav-item secondary" href="/providers"><span aria-hidden="true">⚙</span> 模型服务商</a>
+        <!-- admin --><a class="nav-item secondary" href="/providers"><span aria-hidden="true">⚙</span> 模型服务商</a><!-- endadmin -->
+      <!-- admin --><a class="nav-item secondary" href="/people"><span>♙</span> 人员管理</a><!-- endadmin -->
       </nav>
       <div class="sidebar-spacer"></div>
       <div class="sidebar-bottom">
@@ -40,7 +41,11 @@
       <header class="topbar">
         <div class="crumbs"><span>创作空间</span><span class="slash">/</span><strong>视频生成</strong></div>
         <div class="topbar-right"><span class="topbar-pill"><span></span>AI VIDEO STUDIO</span></div>
-      </header>
+      <details class="account-menu"><summary>{{username}} ▾</summary><div class="account-links">
+       <a href="/">视频生成</a><a href="/scripts">脚本生成</a><a href="/admin">任务管理</a>
+       <!-- admin --><a href="/providers">模型服务商</a><a href="/people">人员管理</a><!-- endadmin -->
+       <form method="post" action="/logout"><button>退出登录</button></form>
+       </div></details></header>
 
       <div class="workspace">
         <section class="intro">
@@ -102,7 +107,7 @@
               <div class="section-heading settings-heading"><div><span class="section-index">02 / SETTINGS</span><h2>生成设置</h2></div></div>
 
               <div class="field">
-                <label for="model">生成模型 <a href="/providers">配置服务商 ↗</a></label>
+                <label for="model">生成模型 <!-- admin --><a href="/providers">配置服务商 ↗</a><!-- endadmin --></label>
                 <div class="select-wrap">
                   <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m12 2 2.4 6.6L21 11l-6.6 2.4L12 20l-2.4-6.6L3 11l6.6-2.4L12 2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
                   <select id="model" name="model">

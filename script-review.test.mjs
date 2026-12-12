@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { reviewScript } from './script-review.js';
 import { parseReviewResponse, buildReviewMessages } from './script-service.mjs';
-import { createAppServer, createMemoryTaskStore } from './server.mjs';
+import { createAppServer, createMemoryTaskStore, signedInFetch as fetch } from './test-support/signed-in.mjs';
 const shot = (texts = [], extras = {}) => ({ duration: 5, scene: '雨中街道', camera: '缓推', audio: '雨声持续', transition: '切镜', speech: texts.map((text) => ({ speaker: '旁白', text })), ...extras });
 const review = (...shots) => reviewScript({ style: '电影感', shots }).issues;
 test('跨镜头和同镜头重复台词都能识别，忽略标点与大小写', () => {

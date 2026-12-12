@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { buildScriptMessages, parseScriptResponse } from './script-service.mjs';
 import { resolveTemplateMentions, maxVideoDuration } from './studio-shared.js';
-import { createAppServer, createMemoryTaskStore } from './server.mjs';
+import { createAppServer, createMemoryTaskStore, signedInFetch as fetch } from './test-support/signed-in.mjs';
 const script = (duration = 15) => ({ reply: '已调整节奏', title: '雨夜书店', style: '电影感，小雅穿红外套', shots: [
   { duration: 5, scene: '雨夜街道远景', camera: '缓慢推进', audio: '雨声', transition: '切入书店' },
   { duration: duration - 5, scene: '小雅翻开书', camera: '推近面部特写', audio: '翻书声', transition: '淡出' },

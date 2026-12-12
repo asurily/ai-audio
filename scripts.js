@@ -1,11 +1,11 @@
 import { reviewScript } from './script-review.js';
-import { builtinProviders, modelOptions, videoProfile, findModel, maxVideoDuration, loadTemplates, resolveTemplateMentions } from './studio-shared.js';
+import { accountStorageKey, builtinProviders, modelOptions, videoProfile, findModel, maxVideoDuration, loadTemplates, resolveTemplateMentions } from './studio-shared.js';
 const $ = (id) => document.getElementById(id);
 let history = [];
 let latest = null;
 let busy = false;
 let reviewing = false;
-const storageKey = 'scriptDiscussion';
+const storageKey = accountStorageKey('scriptDiscussion');
 const targetModel = () => $('videoModel').value === 'custom' ? $('customVideoModel').value.trim() : $('videoModel').value;
 const errorMessage = (text = '') => { $('scriptError').textContent = text; $('scriptError').classList.toggle('hidden', !text); };
 let catalog = builtinProviders;
@@ -165,7 +165,7 @@ $('copyScript').addEventListener('click', async () => {
 $('useScript').addEventListener('click', () => {
   if (!latest) return;
   try {
-    sessionStorage.setItem('scriptVideoDraft', JSON.stringify({ prompt: latest.prompt, model: latest.videoModel, duration: latest.duration }));
+    sessionStorage.setItem(accountStorageKey('scriptVideoDraft'), JSON.stringify({ prompt: latest.prompt, model: latest.videoModel, duration: latest.duration }));
     location.href = '/';
   } catch { errorMessage('无法保存视频草稿，请复制脚本后粘贴到视频生成页。'); }
 });
@@ -181,7 +181,7 @@ try {
   }
 } catch { errorMessage('上次讨论读取失败，可以开启新讨论。'); }
 durationLimit(); renderTemplates(); render();
-window.addEventListener('storage', (event) => { if (event.key === 'subjectTemplates') renderTemplates(); });
+window.addEventListener('storage', (event) => { if (event.key === accountStorageKey('subjectTemplates')) renderTemplates(); });
 window.addEventListener('focus', renderTemplates);
 function updateProviderStatus() {
   const provider = findModel(catalog, $('scriptModel').value, 'script')?.provider;
