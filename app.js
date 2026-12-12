@@ -1,4 +1,4 @@
-import { accountStorageKey, builtinProviders, modelOptions, videoProfile, findModel, maxVideoDuration, loadTemplates, resolveTemplateMentions as expandTemplates } from './studio-shared.js';
+import { accountStorageKey, modelOptions, videoProfile, findModel, maxVideoDuration, loadTemplates, resolveTemplateMentions as expandTemplates } from './studio-shared.js';
 const $ = (id) => document.getElementById(id);
 const form = $('createForm');
 const promptInput = $('prompt');
@@ -541,11 +541,15 @@ $('retryButton').addEventListener('click', () => {
   pollTask();
 });
 
-let providerStates = builtinProviders;
+let providerStates = [];
 function showProviderStatus() {
   const model = modelSelect.value === 'custom' ? customModel.value.trim() : modelSelect.value;
   const provider = findModel(providerStates, model, 'video')?.provider || providerStates.find(item => item.id === 'ait');
-  if (!provider) return;
+  if (!provider) {
+    $('configDot').className = 'status-dot error';
+    $('configText').textContent = '暂无可用的视频模型';
+    return;
+  }
   const name = provider.name;
   $('configDot').className = `status-dot ${provider.configured ? 'ready' : 'error'}`;
   $('configText').textContent = `${name}${provider.configured ? '已配置' : '待配置'}`;

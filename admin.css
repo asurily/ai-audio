@@ -26,3 +26,6 @@
 #editor select { display: block; width: 100%; margin-top: 7px; background: #101115; border: 1px solid #39353f; border-radius: 7px; color: inherit; padding: 11px; }
 .edit-actions { justify-content: flex-end; }
 #editor .field-hint { margin: -10px 0 18px; }
+
+.provider .provider-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.provider .remove-provider { color: #f0a9b4; background: transparent; border-color: #65414c; }

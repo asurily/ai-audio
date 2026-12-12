@@ -20,7 +20,20 @@ function action(label, listener) {
 function renderProvider(provider) {
   const card = element('article', '', 'task-card provider');
   const head = element('div', '', 'card-head');
-  head.append(element('h2', provider.name), action('编辑服务商', () => edit('provider', provider)));
+  const actions = element('div', '', 'provider-actions');
+  const remove = action('删除', async () => {
+    if (!window.confirm(`删除「${provider.name}」及其模型配置？历史任务记录会保留，依赖此服务商的查询和下载将无法继续。`)) return;
+    remove.disabled = true;
+    try {
+      const response = await fetch('/api/providers/' + encodeURIComponent(provider.id), { method: 'DELETE' });
+      if (!response.ok) throw new Error((await response.json()).error || '删除失败');
+      await refresh(`已删除「${provider.name}」。`);
+    } catch (error) { $('notice').textContent = error.message; }
+    finally { remove.disabled = false; }
+  });
+  remove.className = 'remove-provider';
+  actions.append(action('编辑服务商', () => edit('provider', provider)), remove);
+  head.append(element('h2', provider.name), actions);
   const body = element('div', '', 'provider-body');
   body.append(element('span', provider.configured ? '已配置' : '待配置', 'provider-state'),
     element('p', provider.baseUrl || '尚未填写服务地址', 'endpoint'));

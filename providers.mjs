@@ -23,7 +23,7 @@ export function createProviderStore(path, defaults) {
     const ids = new Set([...builtinProviders.map(item => item.id), ...Object.keys(settings)]);
     // Older installations can still have credentials for historical tasks.
     ids.delete('aliyun');
-    return [...ids].map(id => ({
+    return [...ids].filter(id => !settings[id]?.deleted).map(id => ({
       ...builtinProviders.find(item => item.id === id), ...defaults[id], ...settings[id], id,
     }));
   }
@@ -72,6 +72,13 @@ export function createProviderStore(path, defaults) {
         const key = id || randomUUID();
         settings[key] = { ...(id ? settings[id] : { models: [] }), name, protocol, baseUrl: url.href.replace(/\/+$/, ''), ...(body.apiKey ? { apiKey: body.apiKey } : {}) };
         return { id: key, configured: configured({ ...previous, ...settings[key] }) };
+      });
+    },
+    removeProvider(id) {
+      return mutate((settings, items) => {
+        if (!items.some(provider => provider.id === id)) fail('服务商不存在。', 404);
+        if (builtinProviders.some(provider => provider.id === id)) settings[id] = { deleted: true };
+        else delete settings[id];
       });
     },
     saveModel(providerId, id, body) {

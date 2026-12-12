@@ -1,6 +1,6 @@
 import { createAccounts } from './auth.mjs';
 import { configured, createProviderStore, happywanTask } from './providers.mjs';
-import { maxVideoDuration, findModel, videoProfile } from './studio-shared.js';
+import { maxVideoDuration, findModel, videoProfile, builtinProviders } from './studio-shared.js';
 import { buildScriptMessages, parseScriptResponse, buildReviewMessages, parseReviewResponse } from './script-service.mjs';
 import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
@@ -211,6 +211,7 @@ export function createAppServer({ accountFile = join(root, '.data', 'accounts.js
   });
   async function callApi(path, options = {}, id = 'ait') {
     const provider = await providers.get(id);
+    if (!provider) throw Object.assign(new Error('服务商已删除，无法继续调用该服务。'), { status: 410 });
     if (!configured(provider)) throw Object.assign(new Error(id === 'ait' ? '请在服务商管理中配置 AIT 密钥（VIDEO_API_KEY）。' : `请在服务商管理中配置${provider?.name || '所选服务商'}的密钥和地址。`), { status: 503 });
     let response;
     try {
@@ -314,6 +315,10 @@ export function createAppServer({ accountFile = join(root, '.data', 'accounts.js
         return sendJson(res, 200, { items });
       }
       const settings = url.pathname.match(/^\/api\/providers(?:\/([\w-]+)(?:\/(models)(?:\/([\w.-]+))?)?)?$/);
+      if (settings && req.method === 'DELETE' && settings[1] && !settings[2]) {
+        await providers.removeProvider(settings[1]);
+        return sendJson(res, 200, { deleted: true });
+      }
       if (settings && ['POST', 'PUT'].includes(req.method)) {
         if (!req.headers['content-type']?.startsWith('application/json')) return sendJson(res, 415, { error: '请使用 JSON 提交配置。' });
         const [, providerId, models, modelId] = settings;
@@ -394,8 +399,9 @@ export function createAppServer({ accountFile = join(root, '.data', 'accounts.js
           const selection = typeof body.model === 'string' ? body.model.trim() : '';
           const catalog = await providers.list();
           const entry = findModel(catalog, selection, 'video');
-          if (!entry && (selection.startsWith('model-') || findModel(catalog, selection, 'script'))) return sendJson(res, 400, { error: '请选择有效的视频模型。' });
+          if (!entry && (selection.startsWith('model-') || findModel(builtinProviders, selection, 'video') || findModel(builtinProviders, selection, 'script') || findModel(catalog, selection, 'script'))) return sendJson(res, 400, { error: '请选择有效的视频模型。' });
           const provider = entry?.provider ?? catalog.find(item => item.id === 'ait');
+          if (!provider) return sendJson(res, 400, { error: '请选择当前服务商提供的视频模型。' });
           const model = videoProfile(catalog, selection);
           const upstreamModel = entry?.model.model || selection;
           const happywan = provider.protocol === 'dashscope';

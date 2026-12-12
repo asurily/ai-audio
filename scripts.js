@@ -1,5 +1,5 @@
 import { reviewScript } from './script-review.js';
-import { accountStorageKey, builtinProviders, modelOptions, videoProfile, findModel, maxVideoDuration, loadTemplates, resolveTemplateMentions } from './studio-shared.js';
+import { accountStorageKey, modelOptions, videoProfile, findModel, maxVideoDuration, loadTemplates, resolveTemplateMentions } from './studio-shared.js';
 const $ = (id) => document.getElementById(id);
 let history = [];
 let latest = null;
@@ -8,7 +8,7 @@ let reviewing = false;
 const storageKey = accountStorageKey('scriptDiscussion');
 const targetModel = () => $('videoModel').value === 'custom' ? $('customVideoModel').value.trim() : $('videoModel').value;
 const errorMessage = (text = '') => { $('scriptError').textContent = text; $('scriptError').classList.toggle('hidden', !text); };
-let catalog = builtinProviders;
+let catalog = [];
 try {
   const response = await fetch('/api/catalog');
   if (!response.ok) throw new Error();
@@ -186,7 +186,7 @@ window.addEventListener('focus', renderTemplates);
 function updateProviderStatus() {
   const provider = findModel(catalog, $('scriptModel').value, 'script')?.provider;
   $('configDot').className = `status-dot ${provider?.configured ? 'ready' : 'error'}`;
-  $('configText').textContent = `${provider?.name || '服务商'}${provider?.configured ? '已配置' : '待配置'}`;
+  $('configText').textContent = provider ? `${provider.name}${provider.configured ? '已配置' : '待配置'}` : '暂无可用的脚本模型';
 }
 $('scriptModel').addEventListener('change', updateProviderStatus);
 updateProviderStatus();

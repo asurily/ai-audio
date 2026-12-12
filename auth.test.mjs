@@ -58,6 +58,7 @@ test('登录、页面和 API 权限、人员分配与会话撤销', async t => {
   for (const path of ['/api/people', '/api/providers', '/api/providers/ait/models']) {
     assert.equal((await request(path, user, 'POST', {})).status, 403);
   }
+  assert.equal((await request('/api/providers/ait', user, 'DELETE')).status, 403);
   const path = '/api/people/' + encodeURIComponent(member.username);
   assert.equal((await request(path, admin, 'PUT', { role: 'admin' })).status, 200);
   assert.equal((await request('/people', user)).status, 200);

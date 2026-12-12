@@ -442,6 +442,21 @@ test('新增并编辑服务商和模型，使用登记的地址、密钥和模�
   assert.equal(calls[0].model, 'video-v2');
   assert.equal(calls[3].model, 'chat-v2');
   assert.ok(calls.every(call => call.token === 'Bearer new-key'));
+  await send(path, 'DELETE', undefined, 200);
+  await send(path, 'DELETE', undefined, 404);
+  assert.equal((await fetch(url + '/api/videos/' + task.id + '/content')).status, 410);
+  await send('/api/providers/qianwen', 'DELETE', undefined, 200);
+  const restarted = createAppServer({ providerFile: join(dir, 'registry.json'), apiKey: 'test-key',
+    fetchImpl: () => assert.fail('已删除模型不能转发给其他服务商') });
+  const next = await listen(restarted);
+  t.after(() => close(restarted));
+  const remaining = (await (await fetch(next + '/api/catalog')).json()).items;
+  assert.ok(remaining.some(item => item.id === 'ait'));
+  assert.ok(!remaining.some(item => [service.id, 'qianwen'].includes(item.id)));
+  for (const id of [model.id, 'happywan', 'qianwen-happywan-prime']) {
+    const response = await fetch(next + '/api/videos', { method: 'POST', body: JSON.stringify({ model: id, prompt: '测试', duration: 8, ratio: '16:9' }) });
+    assert.equal(response.status, 400);
+  }
 });
 
 test('千问 HappyWan Prime 按任务模式提交，按上游 ID 查询并读取输出时长', async t => {
