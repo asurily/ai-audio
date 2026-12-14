@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { happywanImageSelection } from './studio-shared.js';
 import { createAppServer, createMemoryTaskStore, signedInFetch as fetch } from './test-support/signed-in.mjs';
 
 function createTestApp(options) {
@@ -51,6 +52,11 @@ test('创建任务、查询状态并代理下载视频', async () => {
   const app = createTestApp({ apiKey: 'test-key', baseUrl: upstreamUrl });
   const appUrl = await listen(app);
   try {
+    const page = await fetch(`${appUrl}/`);
+    assert.match(await page.text(), /id="videoCost"/);
+    const pricing = await fetch(`${appUrl}/video-pricing.js`);
+    assert.equal(pricing.status, 200);
+    assert.match(pricing.headers.get('content-type'), /^text\/javascript/);
     const created = await fetch(`${appUrl}/api/videos`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ prompt: '  日出时的海面  ', model: 'Doubao-Seedance-2.5', ratio: '16:9', duration: 30, generateAudio: false, subtitleEnabled: true, subtitleText: '你好，世界' }),
@@ -340,6 +346,64 @@ test('素材规则校验：混用、仅音频、H3-Max 参考均拒绝', async (
   }
 });
 
+test('AIT 配置的 HappyWan 使用嵌套请求体提交文生视频和参考素材任务', async t => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'ait-happywan-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const calls = [];
+  const app = createTestApp({
+    apiKey: 'ait-test', baseUrl: 'https://ait.example', providerFile: join(dir, 'providers.json'),
+    fetchImpl: async (url, { method = 'GET', headers, body }) => {
+      calls.push({ url, method, headers, body: body && JSON.parse(body) });
+      if (method === 'POST') return Response.json({ id: `ait_task_${calls.length}`, status: 'queued' });
+      if (url.endsWith('/content')) return new Response('video', { headers: { 'Content-Type': 'video/mp4' } });
+      return Response.json({ id: 'ait_task_2', status: 'succeeded' });
+    },
+  });
+  const url = await listen(app);
+  t.after(() => close(app));
+  const modelResponse = await fetch(url + '/api/providers/ait/models', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'video', model: 'happywan' }),
+  });
+  assert.equal(modelResponse.status, 201);
+  const { id: model } = await modelResponse.json();
+  const submit = request => fetch(url + '/api/videos', {
+    method: 'POST', body: JSON.stringify({ model, ratio: 'adaptive', duration: 5, generateAudio: true, ...request }),
+  });
+  const textTask = await submit({ prompt: '月光下的小猫', taskType: 'auto', resolution: '1080P' });
+  assert.equal(textTask.status, 200);
+  assert.deepEqual(await textTask.json(), { id: 'ait_task_1', status: 'queued' });
+  const assets = [
+    { role: 'reference_image', url: 'https://example.org/character.jpg' },
+    { role: 'reference_video', url: 'https://example.org/motion.mp4' },
+    { role: 'reference_image', url: 'https://example.org/prop.png' },
+  ];
+  const refTask = await submit({ prompt: '视频1抱着图2，图1经过', taskType: 'reference', resolution: '720P', assets });
+  assert.equal(refTask.status, 200);
+  assert.deepEqual(await refTask.json(), { id: 'ait_task_2', status: 'queued' });
+  assert.deepEqual(calls.map(call => call.body), [
+    {
+      model: 'happywan', input: { prompt: '月光下的小猫' },
+      parameters: { reference_task_type: 'auto', ratio: 'adaptive', resolution: '1080P', duration: 5, audio: true },
+    },
+    {
+      model: 'happywan', input: { prompt: '视频1抱着图2，图1经过', media: assets.map(({ role, url }) => ({ type: role, url })) },
+      parameters: { reference_task_type: 'reference', ratio: 'adaptive', resolution: '720P', duration: 5, audio: true },
+    },
+  ]);
+  for (const call of calls) assert.deepEqual(call.headers, { Authorization: 'Bearer ait-test', 'Content-Type': 'application/json' });
+  const status = await fetch(url + '/api/videos/ait_task_2');
+  assert.equal((await status.json()).status, 'succeeded');
+  const download = await fetch(url + '/api/videos/ait_task_2/content?download=1');
+  assert.equal(await download.text(), 'video');
+  assert.deepEqual(calls.map(call => `${call.method} ${call.url}`), [
+    'POST https://ait.example/v1/videos', 'POST https://ait.example/v1/videos',
+    'GET https://ait.example/v1/videos/ait_task_2', 'GET https://ait.example/v1/videos/ait_task_2/content',
+  ]);
+});
+
 test('千问配置持久化后可用旧模型 ID 生成、查询并下载 HappyWan 视频', async (t) => {
   const { mkdtemp, rm } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
@@ -457,6 +521,55 @@ test('新增并编辑服务商和模型，使用登记的地址、密钥和模�
     const response = await fetch(next + '/api/videos', { method: 'POST', body: JSON.stringify({ model: id, prompt: '测试', duration: 8, ratio: '16:9' }) });
     assert.equal(response.status, 400);
   }
+});
+
+test('HappyWan 自动模式按参考图选择任务，文件和地址共享 50 张额度', () => {
+  const urls = ['https://example.org/input.jpg', 'oss://dashscope-instant/ref.png'];
+  assert.equal(happywanImageSelection('auto', 0, []).taskType, 'auto');
+  assert.equal(happywanImageSelection('auto', 50, []).taskType, 'reference');
+  assert.equal(happywanImageSelection('auto', 0, urls).taskType, 'reference');
+  const mixed = happywanImageSelection('auto', 48, urls);
+  assert.equal(mixed.count, 50);
+  assert.equal(mixed.error, '');
+  assert.match(happywanImageSelection('reference', 49, urls).error, /最多 50 张/);
+  assert.match(happywanImageSelection('auto', 0, ['file:///ref.png']).error, /地址无效/);
+  assert.equal(happywanImageSelection('edit', 48, urls).taskType, 'edit');
+});
+
+test('千问 HappyWan 标准版和 Prime 按顺序转发 50 张参考图，拒绝第 51 张', async t => {
+  const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'happywan-images-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const providerFile = join(dir, 'providers.json');
+  await writeFile(providerFile, JSON.stringify({ qianwen: { apiKey: 'qianwen-test' } }));
+  const calls = [];
+  const app = createTestApp({ providerFile, async fetchImpl(url, init) {
+    calls.push(JSON.parse(init.body));
+    assert.equal(init.headers['X-DashScope-OssResourceResolve'], 'enable');
+    return Response.json({ output: { task_id: String(calls.length), task_status: 'PENDING' } });
+  } });
+  const url = await listen(app);
+  t.after(() => close(app));
+  const images = Array.from({ length: 50 }, (_, i) => ({ role: 'reference_image', url: `https://example.org/${i}.jpg` }));
+  images[0].url = 'data:image/png;base64,aGVsbG8=';
+  images[1].url = 'oss://dashscope-instant/input.png';
+  const assets = [...images, { role: 'reference_video', url: 'https://example.org/input.mp4' },
+    { role: 'reference_audio', url: 'data:audio/mpeg;base64,YQ==' }];
+  for (const model of ['happywan', 'happywan-prime']) {
+    const submit = assets => fetch(url + '/api/videos', { method: 'POST',
+      body: JSON.stringify({ model: 'qianwen-' + model, taskType: 'reference', assets, duration: 5, ratio: '16:9' }) });
+    assert.equal((await submit(assets)).status, 200);
+    const payload = calls.at(-1);
+    assert.equal(payload.model, model);
+    assert.equal(payload.parameters.reference_task_type, 'reference');
+    assert.deepEqual(payload.input.media, assets.map(({ role, url }) => ({ type: role, url })));
+    const tooMany = await submit([...images, { role: 'reference_image', url: 'https://example.org/extra.jpg' }]);
+    assert.equal(tooMany.status, 400);
+    assert.match((await tooMany.json()).error, /参考图片最多上传 50 张/);
+  }
+  assert.equal(calls.length, 2);
 });
 
 test('千问 HappyWan Prime 按任务模式提交，按上游 ID 查询并读取输出时长', async t => {

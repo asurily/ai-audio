@@ -1,6 +1,7 @@
+import { createScriptHistory } from './script-history.mjs';
 import { createAccounts } from './auth.mjs';
 import { configured, createProviderStore, happywanTask } from './providers.mjs';
-import { minimaxModels, minimaxReferenceLimits, minimaxResolutions, minimaxMinDuration, maxVideoDuration, findModel, videoProfile, builtinProviders } from './studio-shared.js';
+import { minimaxModels, modelReferenceLimits, isHappywanMediaUrl, maxBodyLength, minimaxResolutions, minimaxMinDuration, maxVideoDuration, findModel, videoProfile, builtinProviders } from './studio-shared.js';
 import { buildScriptMessages, parseScriptResponse, buildReviewMessages, parseReviewResponse } from './script-service.mjs';
 import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
@@ -25,6 +26,7 @@ const assets = new Map([
   ['/scripts.js', ['scripts.js', 'text/javascript; charset=utf-8']],
   ['/scripts.css', ['scripts.css', 'text/css; charset=utf-8']],
   ['/studio-shared.js', ['studio-shared.js', 'text/javascript; charset=utf-8']],
+  ['/video-pricing.js', ['video-pricing.js', 'text/javascript; charset=utf-8']],
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
@@ -63,13 +65,6 @@ const dataUrlPatterns = {
   video_url: /^data:video\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+$/i,
   audio_url: /^data:audio\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+$/i,
 };
-const maxBodyLength = 160_000_000;
-const referenceLimitsByModel = {
-  happywan: { reference_image: 50, reference_video: 10, reference_audio: 10 },
-  'MiniMax-H3': { reference_image: 5, reference_video: 1, reference_audio: 1 },
-  'Doubao-Seedance-2.5': { reference_image: 30, reference_video: 10, reference_audio: 10 },
-};
-const defaultReferenceLimits = { reference_image: 5, reference_video: 1, reference_audio: 1 };
 
 function supportsReferences(model) {
   if (model === 'MiniMax-H3-Max') return false;
@@ -80,7 +75,7 @@ function supportsReferences(model) {
 function validAssetUrl(url, contentType, model) {
   if (typeof url !== 'string' || !url || url.length > maxBodyLength) return false;
   if (model === 'happywan') {
-    if (/^(?:https?:\/\/[^\s/]+\/|oss:\/\/dashscope-instant\/)[^\s]+$/.test(url)) return true;
+    if (isHappywanMediaUrl(url)) return true;
     if (contentType === 'video_url') return false;
     const format = contentType === 'audio_url' ? /^data:audio\/(?:mpeg|mp3|wav|x-wav);base64,/i : /^data:image\/(?:jpe?g|png|bmp|webp|heic|heif|tiff|gif);base64,/i;
     return format.test(url) && /^[a-z0-9+/=]+$/i.test(url.slice(url.indexOf(',') + 1)) && url.length < (contentType === 'audio_url' ? 15 : 30) * 1024 * 1024 * 4 / 3 + 100;
@@ -103,7 +98,7 @@ function normalizeAssets(raw, model, minimax) {
   }
   const counts = assets.reduce((acc, asset) => ({ ...acc, [asset.role]: (acc[asset.role] || 0) + 1 }), {});
   if (counts.first_frame > 1 || counts.last_frame > 1) throw Object.assign(new Error('首帧与尾帧图片各最多上传 1 张。'), { status: 400 });
-  const limits = minimax ? minimaxReferenceLimits : referenceLimitsByModel[model] || defaultReferenceLimits;
+  const limits = modelReferenceLimits(model, minimax);
   for (const [role, max] of Object.entries(limits)) {
     if (counts[role] > max) {
       const noun = role === 'reference_image' ? '参考图片' : role === 'reference_video' ? '参考视频' : '参考音频';
@@ -204,6 +199,7 @@ async function readJson(req, limit = maxBodyLength) {
 
 export function createAppServer({ accountFile = join(root, '.data', 'accounts.json'), apiKey = process.env.VIDEO_API_KEY, baseUrl = process.env.VIDEO_API_BASE_URL || 'https://openapi-ait.ke.com', providerFile = join(root, '.data', 'providers.json'), fetchImpl = fetch, taskStore = createFileTaskStore(join(root, '.data', 'video-tasks.json')) } = {}) {
   const accounts = createAccounts(accountFile);
+  const scriptHistory = createScriptHistory(join(dirname(accountFile), 'script-history'));
   const providers = createProviderStore(providerFile, {
     ait: { apiKey, baseUrl: baseUrl.replace(/\/+$/, '') },
     minimax: { apiKey: process.env.MINIMAX_API_KEY, baseUrl: 'https://api.minimax.cn' },
@@ -374,6 +370,16 @@ export function createAppServer({ accountFile = join(root, '.data', 'accounts.js
         return sendJson(res, 200, { items, total: items.length });
       }
 
+      if (path === '/api/scripts/history' && req.method === 'GET') {
+        return sendJson(res, 200, { items: await scriptHistory.list(account.username) });
+      }
+      const historyItem = path.match(/^\/api\/scripts\/history\/([a-f0-9-]{36})$/);
+      if (historyItem && req.method === 'GET') return sendJson(res, 200, await scriptHistory.get(account.username, historyItem[1]));
+      if (historyItem && req.method === 'DELETE') {
+        await scriptHistory.remove(account.username, historyItem[1]);
+        return sendJson(res, 200, { deleted: true });
+      }
+
       if (req.method === 'POST' && url.pathname === '/api/scripts/review') {
         const body = await readJson(req);
         const catalog = await providers.list();
@@ -404,7 +410,13 @@ export function createAppServer({ accountFile = join(root, '.data', 'accounts.js
         }, entry.provider.id);
         const data = await response.json();
         const script = parseScriptResponse(data?.choices?.[0]?.message?.content, body.duration);
-        return sendJson(res, 200, { ...script, videoModel: body.videoModel, duration: body.duration });
+        const result = { ...script, videoModel: body.videoModel, duration: body.duration, scriptModel: body.model };
+        try {
+          await scriptHistory.save(account.username, body, result);
+        } catch {
+          return sendJson(res, 200, { ...result, historyWarning: '本轮脚本已生成，但历史记录保存失败，请复制脚本备份。' });
+        }
+        return sendJson(res, 200, result);
       }
 
       if (url.pathname.startsWith('/api/videos')) {
@@ -423,7 +435,8 @@ export function createAppServer({ accountFile = join(root, '.data', 'accounts.js
           if (!provider) return sendJson(res, 400, { error: '请选择当前服务商提供的视频模型。' });
           const model = videoProfile(catalog, selection);
           const upstreamModel = entry?.model.model || selection;
-          const happywan = provider.protocol === 'dashscope';
+          const dashscope = provider.protocol === 'dashscope';
+          const happywan = dashscope || (provider.protocol === 'ait' && model === 'happywan');
           if (!happywan && (!prompt || prompt.length > 10000)) return sendJson(res, 400, { error: '请输入 1–10000 字的画面描述。' });
           if (!model || model.length > 120) return sendJson(res, 400, { error: '请输入有效的模型 ID。' });
           const minimax = provider.protocol === 'minimax-v2';
@@ -473,10 +486,10 @@ export function createAppServer({ accountFile = join(root, '.data', 'accounts.js
             : '';
           let data;
           let upstreamId;
-          if (provider.protocol === 'dashscope') {
-            const response = await callApi('/api/v1/services/aigc/video-generation/video-synthesis', {
+          if (happywan) {
+            const response = await callApi(dashscope ? '/api/v1/services/aigc/video-generation/video-synthesis' : '/v1/videos', {
               method: 'POST',
-              headers: { 'X-DashScope-Async': 'enable', ...(assets.some(a => a.url.startsWith('oss://')) ? { 'X-DashScope-OssResourceResolve': 'enable' } : {}) },
+              ...(dashscope ? { headers: { 'X-DashScope-Async': 'enable', ...(assets.some(a => a.url.startsWith('oss://')) ? { 'X-DashScope-OssResourceResolve': 'enable' } : {}) } } : {}),
               body: JSON.stringify({
                 model: upstreamModel,
                 input: { ...(prompt || subtitleInstruction ? { prompt: prompt + subtitleInstruction } : {}), ...(assets.length ? { media: assets.map(({ role, url }) => ({ type: role, url })) } : {}) },
@@ -485,8 +498,8 @@ export function createAppServer({ accountFile = join(root, '.data', 'accounts.js
               signal: AbortSignal.timeout(180_000),
             }, provider.id);
             const result = await response.json();
-            data = happywanTask(result);
-            upstreamId = result.output.task_id;
+            data = dashscope ? happywanTask(result) : result;
+            if (dashscope) upstreamId = data.id;
           } else {
             const payload = {
               model: upstreamModel,

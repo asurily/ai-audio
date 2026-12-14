@@ -110,3 +110,37 @@ test('DeepSeek 独立密钥和官方聊天路径可用于两个脚本模型', as
   }
   assert.deepEqual(calls, ['deepseek-flash', 'deepseek-v4-pro']);
 });
+
+test('每轮成功生成独立保存，历史可回填、按账号隔离并逐条删除', async t => {
+  const app = createAppServer({ apiKey: 'mock', fetchImpl: async () =>
+    Response.json({ choices: [{ message: { content: JSON.stringify(script()) } }] }) });
+  app.listen(0, '127.0.0.1');
+  await once(app, 'listening');
+  t.after(() => new Promise(resolve => app.close(resolve)));
+  const base = 'http://127.0.0.1:' + app.address().port;
+  const url = base + '/api/scripts/history';
+  const member = { username: 'history-user', password: 'history-test', role: 'user' };
+  assert.equal((await fetch(base + '/api/people', { method: 'POST', body: JSON.stringify(member) })).status, 201);
+  const auth = await globalThis.fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(member) });
+  const cookie = auth.headers.get('set-cookie').split(';')[0];
+  const user = (path, options = {}) => globalThis.fetch(path, { ...options, headers: { Cookie: cookie } });
+  const send = async messages => user(base + '/api/scripts', { method: 'POST', body: JSON.stringify({ ...request, messages }) });
+  const messages = [{ role: 'user', display: '@小雅 进门', content: '穿红衣的小雅进门' }];
+  assert.equal((await send(messages)).status, 200);
+  messages.push({ role: 'assistant', content: '第一版', display: '分镜完成' }, { role: 'user', content: '改成夜景' });
+  assert.equal((await send(messages)).status, 200);
+  assert.equal((await send([])).status, 400);
+  const { items } = await (await user(url)).json();
+  assert.deepEqual(items.map(item => [item.round, item.input]), [[2, '改成夜景'], [1, '@小雅 进门']]);
+  const path = url + '/' + items[0].id;
+  const saved = await (await user(path)).json();
+  assert.deepEqual(saved.messages, messages);
+  assert.equal(saved.script.shots.length, 2);
+  assert.equal(saved.script.videoModel, request.videoModel);
+  assert.equal(saved.script.scriptModel, request.model);
+  assert.equal((await fetch(path)).status, 404);
+  assert.equal((await fetch(path, { method: 'DELETE' })).status, 404);
+  assert.equal((await user(path, { method: 'DELETE' })).status, 200);
+  assert.deepEqual((await (await user(url)).json()).items, items.slice(1));
+  assert.equal((await user(path)).status, 404);
+});

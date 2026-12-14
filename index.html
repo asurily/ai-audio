@@ -98,9 +98,10 @@
 
               <div class="template-area asset-area hidden" id="assetArea">
                 <div class="template-toolbar">
-                  <div><strong>生成素材</strong><span>上传首帧 / 尾帧或参考素材，让画面更贴近预期</span></div>
+                  <div><strong>生成素材</strong><span id="assetHint">上传首帧 / 尾帧或参考素材，让画面更贴近预期</span></div>
                 </div>
                 <div class="asset-grid" id="assetGrid"></div>
+                <div class="template-error" id="assetError" role="alert"></div>
               </div>
 
               <div class="form-divider"></div>
@@ -126,7 +127,7 @@
 
               <div id="happywanSettings" class="field hidden">
                 <label for="happywanMode">HappyWan 任务类型</label>
-                <div class="select-wrap"><select id="happywanMode"><option value="auto">文生视频 / 首尾帧</option><option value="reference">参考素材生成</option><option value="edit">视频编辑</option><option value="extend">视频延长</option></select></div>
+                <div class="select-wrap"><select id="happywanMode"><option value="auto">自动（文本 / 首尾帧 / 参考图）</option><option value="reference">参考素材生成</option><option value="edit">视频编辑</option><option value="extend">视频延长</option></select></div>
                 <label for="happywanRatio">画面比例</label>
                 <div class="select-wrap"><select id="happywanRatio"><option value="adaptive">自适应</option><option>21:9</option><option>16:9</option><option>4:3</option><option>1:1</option><option>3:4</option><option>9:16</option></select></div>
                 <label><input id="smartDuration" type="checkbox"> 智能时长（由模型决定）</label>
@@ -189,6 +190,11 @@
               </div>
 
               <div class="fixed-settings"><span>✦</span> 生成视频不添加水印</div>
+              <div class="video-cost">
+                <div class="video-cost-summary"><span id="videoCostLabel">预计生成成本</span><output id="videoCost" aria-labelledby="videoCostLabel">—</output></div>
+                <p><span id="videoCostDetail"></span> <a id="videoCostSource" class="hidden" target="_blank" rel="noopener noreferrer">官方定价 ↗</a></p>
+                <label id="referenceSecondsField" class="hidden">参考视频总时长（秒）<input id="referenceSeconds" type="text" inputmode="decimal" placeholder="例如 8.5" autocomplete="off"></label>
+              </div>
               <button class="generate-button" id="generateButton" type="submit"><span class="button-sparkle">✦</span><span id="generateLabel">立即生成视频</span><span class="button-arrow">↗</span></button>
               <p class="form-note">提交后会自动查询进度，生成完成即可预览和下载。</p>
             </form>

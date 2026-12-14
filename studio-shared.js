@@ -21,6 +21,28 @@ export function resolveTemplateMentions(text, templates) {
   return resolved;
 }
 
+export const maxBodyLength = 160_000_000;
+const happywanReferenceLimits = { reference_image: 50, reference_video: 10, reference_audio: 10 };
+const seedanceReferenceLimits = { reference_image: 30, reference_video: 10, reference_audio: 10 };
+const defaultReferenceLimits = { reference_image: 5, reference_video: 1, reference_audio: 1 };
+export function modelReferenceLimits(model, minimax) {
+  if (minimax) return minimaxReferenceLimits;
+  if (model === 'happywan') return happywanReferenceLimits;
+  if (model === 'Doubao-Seedance-2.5') return seedanceReferenceLimits;
+  return defaultReferenceLimits;
+}
+export function isHappywanMediaUrl(url) {
+  return /^(?:https?:\/\/[^\s/]+\/|oss:\/\/dashscope-instant\/)[^\s]+$/.test(url);
+}
+export function happywanImageSelection(mode, localCount, urls) {
+  const max = happywanReferenceLimits.reference_image;
+  const count = localCount + urls.length;
+  const invalid = urls.findIndex(url => !isHappywanMediaUrl(url));
+  const error = count > max ? `本地图片和链接合计最多 ${max} 张，请移除 ${count - max} 张。`
+    : invalid >= 0 ? `第 ${invalid + 1} 个图片地址无效，请使用公网链接或临时 OSS 地址。` : '';
+  return { count, max, error, urls, taskType: mode === 'auto' && count > 0 ? 'reference' : mode };
+}
+
 export const minimaxModels = ['MiniMax-H3', 'MiniMax-H3-Highspeed', 'MiniMax-H3-Lite', 'MiniMax-H3-Max'];
 export const minimaxReferenceLimits = { reference_image: 9, reference_video: 3, reference_audio: 3 };
 export function minimaxResolutions(model) {

@@ -1,4 +1,8 @@
-import { minimaxReferenceLimits, minimaxResolutions, minimaxMinDuration, accountStorageKey, modelOptions, videoProfile, findModel, maxVideoDuration, loadTemplates, resolveTemplateMentions as expandTemplates } from './studio-shared.js';
+import {
+  modelReferenceLimits, happywanImageSelection, maxBodyLength, minimaxResolutions, minimaxMinDuration,
+  accountStorageKey, modelOptions, videoProfile, findModel, maxVideoDuration, loadTemplates, resolveTemplateMentions as expandTemplates,
+} from './studio-shared.js';
+import { estimateVideoCost } from './video-pricing.js';
 const $ = (id) => document.getElementById(id);
 const form = $('createForm');
 const promptInput = $('prompt');
@@ -221,36 +225,68 @@ async function pollTask() {
   }
 }
 
-form.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const prompt = resolveTemplateMentions(promptInput.value.trim());
-  const model = modelSelect.value === 'custom' ? customModel.value.trim() : modelSelect.value;
+function selectedVideoSettings() {
   const happywan = isHappywan();
   const mode = $('happywanMode').value;
   const ratio = happywan ? $('happywanRatio').value : hasFrameAssets() ? 'adaptive' : form.elements.ratio.value;
   const duration = happywan && (mode === 'edit' || $('smartDuration').checked) ? -1 : Number(form.elements.duration.value);
+  return { ratio, duration, ...(resolutionField.classList.contains('hidden') ? {} : { resolution: resolutionSelect.value }) };
+}
+
+form.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const prompt = resolveTemplateMentions(promptInput.value.trim());
+  const model = selectedModel();
+  const happywan = isHappywan();
+  const { ratio, duration, resolution } = selectedVideoSettings();
   const generateAudio = form.elements.generateAudio.checked;
   const subtitleEnabled = form.elements.subtitleEnabled.checked;
   const subtitleText = $('subtitleText').value.trim();
-  const assets = [...assetFiles.entries()].flatMap(([role, list]) => list.map(({ dataUrl }) => ({ role, url: dataUrl })));
-  if (happywan && $('videoSources')) {
-    for (const url of $('videoSources').value.split(/\r?\n/).map(s => s.trim()).filter(Boolean)) assets.push({ role: 'reference_video', url });
+  const images = happywan ? selectedHappywanImages() : null;
+  const assets = [...assetFiles].flatMap(([role, list]) => list.map(({ file, url }) => ({ role, file, url })));
+  if (happywan) {
+    if (images.error) {
+      $('assetError').textContent = images.error;
+      $('imageSources').focus();
+      return;
+    }
+    for (const url of images.urls) assets.push({ role: 'reference_image', url });
+    for (const url of mediaUrls('videoSources')) assets.push({ role: 'reference_video', url });
   }
   if (!prompt && !(happywan && assets.length)) return showMessage('请先描述你想生成的画面。');
   if (!model) return showMessage('请填写模型 ID。');
   if (assets.some((asset) => asset.role.startsWith('reference_')) && hasFrameAssets()) return showMessage('首尾帧图生视频与多模态参考生视频不能混用，请移除其中一类素材。');
+  const request = {
+    prompt, model, ratio, duration, generateAudio, subtitleEnabled, subtitleText,
+    ...(happywan ? { taskType: images.taskType } : {}),
+    ...(minimaxModel() === 'MiniMax-H3-Max' ? { promptExpansionMode: $('minimaxExpansion').value } : {}),
+    ...(resolution ? { resolution } : {}),
+  };
+  if (assets.length) {
+    // 先计入 Data URL 前缀和 Base64 的长度，避免读完一整批图片才发现请求过大。
+    request.assets = assets.map(({ role, url, file }) => ({ role, url: file ? `data:${file.type};base64,` : url }));
+    const encodedLength = assets.reduce((size, { file }) => size + (file ? 4 * Math.ceil(file.size / 3) : 0), 0);
+    if (encodedLength + JSON.stringify(request).length > maxBodyLength) {
+      const rawLimit = Math.floor(maxBodyLength * 3 / 4 / 1_000_000);
+      return showMessage(`素材编码后超出工作台的请求大小限制。本地素材合计需小于约 ${rawLimit} MB，请压缩文件` + ($('imageSources') ? '或改用参考图片地址。' : '。'));
+    }
+  }
   stopPolling();
   player.removeAttribute('src');
   player.load();
   currentTaskId = null;
   currentDuration = duration;
   currentGenerateAudio = generateAudio;
-  setView('busy', '正在提交生成任务');
+  setView('busy', '正在准备生成素材');
   try {
+    for (const [index, { file }] of assets.entries()) {
+      if (file) request.assets[index].url = await readAssetFile(file);
+    }
+    $('progressTitle').textContent = '正在提交生成任务';
     const data = await api('/api/videos', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt, model, ratio, duration, ...(happywan ? { taskType: mode } : {}), ...(minimaxModel() === 'MiniMax-H3-Max' ? { promptExpansionMode: $('minimaxExpansion').value } : {}), generateAudio, subtitleEnabled, subtitleText, ...(assets.length ? { assets } : {}), ...(resolutionField.classList.contains('hidden') ? {} : { resolution: resolutionSelect.value }) }),
+      body: JSON.stringify(request),
     });
     const id = taskId(data);
     if (!id || !/^[A-Za-z0-9_-]+$/.test(id)) throw new Error('生成服务未返回有效的任务 ID。');
@@ -307,9 +343,10 @@ function updateDuration() {
   $('duration').style.setProperty('--range-progress', `${((value - min) / (max - min)) * 100}%`);
   $('durationIncrease').disabled = value >= max;
   $('durationDecrease').disabled = value <= min;
+  updateVideoCost();
 }
 function updateDurationLimit() {
-  const max = maxVideoDuration(videoProfile(providerStates, modelSelect.value === 'custom' ? customModel.value.trim() : modelSelect.value));
+  const max = maxVideoDuration(videoProfile(providerStates, selectedModel()));
   const directModel = minimaxModel();
   $('duration').min = directModel ? String(minimaxMinDuration(directModel)) : isHappywan() ? '2' : '5';
   $('duration').max = String(max);
@@ -343,17 +380,11 @@ const resolutionPresets = {
   'MiniMax-H3-Max': [['768P', '768P（推荐）'], ['480P', '480P']],
 };
 const assetCapabilities = {
-  happywan: { frames: true, references: false },
+  happywan: { frames: true, references: true },
   'MiniMax-H3': { frames: true, references: true },
   'MiniMax-H3-Max': { frames: true, references: false },
   'Doubao-Seedance-2.5': { frames: false, references: true },
 };
-const referenceLimitPresets = {
-  happywan: { reference_image: 50, reference_video: 10, reference_audio: 10 },
-  'MiniMax-H3': { reference_image: 5, reference_video: 1, reference_audio: 1 },
-  'Doubao-Seedance-2.5': { reference_image: 30, reference_video: 10, reference_audio: 10 },
-};
-const defaultReferenceLimits = { reference_image: 5, reference_video: 1, reference_audio: 1 };
 const assetSlotDefs = [
   { role: 'first_frame', kind: 'image', label: '首帧图片', multiple: false },
   { role: 'last_frame', kind: 'image', label: '尾帧图片', multiple: false },
@@ -362,6 +393,13 @@ const assetSlotDefs = [
   { role: 'reference_audio', kind: 'audio', label: '参考音频', multiple: true },
 ];
 const assetFiles = new Map();
+const defaultAssetHint = $('assetHint').textContent;
+const happywanAssetHints = {
+  auto: '参考图与首尾帧任选一种，添加参考图后自动按参考素材生成。',
+  reference: '可组合使用参考图片、视频和音频。',
+  edit: '请提供要编辑的视频，可另加参考图片和音频。',
+  extend: '延长视频时仅可添加参考视频。',
+};
 let assetCapabilityKey = '';
 function updateResolutionField(model) {
   $('minimaxExpansionField').classList.toggle('hidden', minimaxModel() !== 'MiniMax-H3-Max');
@@ -376,10 +414,6 @@ function modelAssetCapability(model) {
   if (assetCapabilities[model]) return assetCapabilities[model];
   if (model.startsWith('MiniMax') && model !== 'MiniMax-H3-Max') return { frames: true, references: true };
   return null;
-}
-function modelReferenceLimits(model) {
-  if (minimaxModel()) return minimaxReferenceLimits;
-  return referenceLimitPresets[model] || defaultReferenceLimits;
 }
 function validateAssetFile(def, file) {
   if (isHappywan() && def.kind === 'audio' && (!/^(audio\/(mpeg|mp3|wav|x-wav))$/i.test(file.type) || file.size > 15 * 1024 * 1024)) return 'HappyWan 参考音频支持 15 MB 以内的 MP3 或 WAV。';
@@ -396,12 +430,134 @@ function readAssetFile(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('读取文件失败'));
+    reader.onerror = () => reject(new Error(`读取 ${file.name} 失败，请重新选择文件。`));
     reader.readAsDataURL(file);
   });
 }
 function hasFrameAssets() {
   return ((assetFiles.get('first_frame')?.length || 0) + (assetFiles.get('last_frame')?.length || 0)) > 0;
+}
+function mediaUrls(id) {
+  return ($(id)?.value || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+}
+
+const currency = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' });
+const videoDurations = new Map();
+let costVideoSources = [];
+let durationProbeTimer;
+
+function readVideoDuration(source) {
+  if (typeof source === 'string' && !/^https?:\/\//i.test(source)) return Promise.resolve(null);
+  return new Promise(resolve => {
+    const video = document.createElement('video');
+    const local = typeof source !== 'string';
+    const url = local ? URL.createObjectURL(source) : source;
+    const finish = duration => {
+      clearTimeout(timeout);
+      video.onloadedmetadata = video.onerror = null;
+      video.removeAttribute('src');
+      video.load();
+      if (local) URL.revokeObjectURL(url);
+      resolve(Number.isFinite(duration) && duration > 0 ? duration : null);
+    };
+    const timeout = setTimeout(() => finish(null), 6000);
+    video.preload = 'metadata';
+    if (!local) video.crossOrigin = 'anonymous';
+    video.onloadedmetadata = () => finish(video.duration);
+    video.onerror = () => finish(null);
+    video.src = url;
+  });
+}
+
+function updateVideoCost() {
+  const selection = selectedModel();
+  const entry = findModel(providerStates, selection, 'video');
+  const provider = entry?.provider || providerStates.find(provider => provider.id === 'ait');
+  const settings = selectedVideoSettings();
+  const sources = (assetFiles.get('reference_video') || []).map(item => item.file || item.url);
+  const happywan = isHappywan();
+  if (happywan) sources.push(...mediaUrls('videoSources'));
+  const maxVideos = modelReferenceLimits(videoProfile(providerStates, selection), minimaxModel()).reference_video;
+  const secondsField = $('referenceSeconds');
+  if (sources.length !== costVideoSources.length || sources.some((source, i) => source !== costVideoSources[i])) {
+    costVideoSources = sources;
+    secondsField.value = '';
+    const active = new Set(sources);
+    for (const source of videoDurations.keys()) if (!active.has(source)) videoDurations.delete(source);
+    clearTimeout(durationProbeTimer);
+    durationProbeTimer = setTimeout(() => {
+      if (sources.length > maxVideos) return;
+      for (const source of active) {
+        if (videoDurations.has(source)) continue;
+        const probe = readVideoDuration(source);
+        videoDurations.set(source, probe);
+        probe.then(seconds => {
+          if (videoDurations.get(source) !== probe) return;
+          videoDurations.set(source, seconds);
+          updateVideoCost();
+        });
+      }
+    }, 400);
+  }
+  const durations = sources.map(source => videoDurations.get(source));
+  const reading = sources.length <= maxVideos && durations.some(value => value === undefined || value instanceof Promise);
+  const manualSeconds = Number(secondsField.value);
+  const referenceVideoSeconds = manualSeconds > 0 && Number.isFinite(manualSeconds) ? manualSeconds
+    : durations.every(Number.isFinite) ? durations.reduce((total, seconds) => total + seconds, 0) : undefined;
+  const imageCount = ['first_frame', 'last_frame', 'reference_image'].reduce((count, role) => count + (assetFiles.get(role)?.length || 0), 0)
+    + (happywan ? mediaUrls('imageSources').length : 0);
+  const estimate = selection && estimateVideoCost({ ...settings, model: entry?.model.model || selection,
+    providerId: provider?.id, protocol: provider?.protocol, hasReferenceVideo: sources.length > 0, referenceVideoSeconds, imageCount });
+  const output = $('videoCost');
+  const sourceLink = $('videoCostSource');
+  $('referenceSecondsField').classList.toggle('hidden', !estimate || !(estimate.needsReferenceDuration || secondsField.value));
+  $('videoCostLabel').textContent = estimate?.referenceOnly ? '生成成本 · 原厂参考价' : '预计生成成本';
+  sourceLink.classList.toggle('hidden', !estimate);
+  if (!estimate) {
+    output.value = '—';
+    $('videoCostDetail').textContent = selection ? '所选模型暂无公开计费规则' : '请选择视频模型';
+    return;
+  }
+  sourceLink.href = estimate.source.url;
+  sourceLink.textContent = `${estimate.source.name}定价 ↗`;
+  if (estimate.reason) {
+    output.value = '—';
+    $('videoCostDetail').textContent = estimate.needsReferenceDuration && reading ? '正在读取参考视频时长，也可手动填写' : estimate.reason;
+    return;
+  }
+  const min = currency.format(estimate.min);
+  const max = currency.format(estimate.max);
+  output.value = min === max ? min : `${min}–${max}`;
+  const details = [estimate.resolution, settings.duration === -1 ? '智能时长 2–45 秒' : `输出 ${settings.duration} 秒`];
+  if (estimate.inputSeconds) details.push(`参考视频 ${Number(estimate.inputSeconds.toFixed(2))} 秒`);
+  if (estimate.billableImages) details.push(`${estimate.billableImages} 张图片计费`);
+  details.push(estimate.referenceOnly ? '实际费用以所选服务商账单为准' : '公开按量价');
+  $('videoCostDetail').textContent = details.join(' · ');
+}
+
+form.addEventListener('change', event => {
+  if (['happywanRatio', 'happywanMode', 'smartDuration', 'resolution'].includes(event.target.id)
+    || event.target.name === 'ratio') updateVideoCost();
+});
+form.addEventListener('input', event => {
+  if (['videoSources', 'referenceSeconds'].includes(event.target.id)) updateVideoCost();
+});
+
+function selectedHappywanImages() {
+  return happywanImageSelection($('happywanMode').value, assetFiles.get('reference_image')?.length || 0, mediaUrls('imageSources'));
+}
+function updateHappywanImages() {
+  const sources = $('imageSources');
+  if (!sources) return;
+  const { count, max, error } = selectedHappywanImages();
+  $('referenceImageCount').textContent = `${count} / ${max} 张`;
+  const auto = $('happywanMode').value === 'auto';
+  sources.closest('.asset-slot').classList.toggle('hidden', auto && hasFrameAssets());
+  for (const frame of $('assetGrid').querySelectorAll('[data-role$="_frame"]')) {
+    frame.classList.toggle('hidden', auto && count > 0);
+  }
+  $('assetError').textContent = error;
+  sources.setAttribute('aria-invalid', String(!!error));
 }
 function updateRatioLock() {
   const locked = hasFrameAssets();
@@ -422,70 +578,94 @@ function renderAssetFiles(def, slot) {
   (assetFiles.get(def.role) || []).forEach((item, index) => {
     const chip = document.createElement('span');
     chip.className = 'asset-file';
-    if (def.kind === 'image' && item.dataUrl.startsWith('data:image/')) {
+    if (item.previewUrl) {
       const img = document.createElement('img');
-      img.src = item.dataUrl;
+      img.loading = 'lazy';
+      img.src = item.previewUrl;
       img.alt = item.name;
-      chip.append(img, Object.assign(document.createElement('i'), { textContent: item.name }));
-    } else {
-      chip.append(Object.assign(document.createElement('i'), { textContent: item.name }));
+      chip.append(img);
     }
+    chip.title = item.name;
+    chip.append(Object.assign(document.createElement('i'), { textContent: slot.classList.contains('happywan-images') ? index + 1 : item.name }));
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.textContent = '×';
     remove.title = '移除';
     remove.setAttribute('aria-label', `移除 ${item.name}`);
     remove.addEventListener('click', () => {
+      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
       (assetFiles.get(def.role) || []).splice(index, 1);
+      $('assetError').textContent = '';
       renderAssetFiles(def, slot);
-      updateRatioLock();
     });
     chip.append(remove);
     container.append(chip);
   });
+  updateHappywanImages();
+  updateRatioLock();
+  updateVideoCost();
 }
-function createAssetSlot(def, limits = defaultReferenceLimits) {
+function createAssetSlot(def, limits) {
   const max = def.multiple ? limits[def.role] : 1;
   const slot = document.createElement('div');
   slot.className = 'asset-slot';
+  slot.dataset.role = def.role;
+  const happywanImages = isHappywan() && def.role === 'reference_image';
   const head = document.createElement('div');
   head.className = 'asset-slot-head';
   const unit = def.kind === 'image' ? '张' : '个';
   head.append(Object.assign(document.createElement('strong'), { textContent: def.multiple ? `${def.label}（最多 ${max} ${unit}）` : def.label }));
+  if (happywanImages) {
+    slot.classList.add('happywan-images');
+    const count = document.createElement('span');
+    count.id = 'referenceImageCount';
+    count.setAttribute('aria-live', 'polite');
+    head.append(count);
+  }
   if (isHappywan() && def.kind === 'video') {
     const urls = document.createElement('textarea');
     urls.id = 'videoSources';
     urls.setAttribute('aria-label', '参考视频地址');
-    urls.placeholder = '每行一个 MP4 或 MOV 公网链接或临时 OSS 地址，最多 10 段，合计最多 45 秒';
+    urls.placeholder = `每行一个 MP4 或 MOV 公网链接或临时 OSS 地址，最多 ${max} 段，合计最多 45 秒`;
     urls.rows = 3;
     slot.append(head, urls);
     return slot;
   }
   const picker = document.createElement('label');
   picker.className = 'asset-pick';
-  picker.textContent = `＋ 选择${def.kind === 'image' ? '图片' : def.kind === 'video' ? '视频' : '音频'}`;
+  picker.textContent = happywanImages ? '＋ 选择参考图片（可多选）' : `＋ 选择${def.kind === 'image' ? '图片' : def.kind === 'video' ? '视频' : '音频'}`;
   const input = document.createElement('input');
   input.type = 'file';
+  input.setAttribute('aria-label', def.label);
   input.accept = def.kind === 'image' ? '.jpg,.jpeg,.png,.webp,.heic,.heif,image/*' : `${def.kind}/*`;
   if (def.multiple) input.multiple = true;
   input.hidden = true;
   picker.append(input);
   const files = document.createElement('div');
   files.className = 'asset-files';
-  input.addEventListener('change', async () => {
+  input.addEventListener('change', () => {
     const picked = [...input.files];
     input.value = '';
+    if (!picked.length) return;
     const list = assetFiles.get(def.role) || [];
+    const count = happywanImages ? selectedHappywanImages().count : list.length;
+    if (count + picked.length > max) {
+      $('assetError').textContent = `${def.label}最多 ${max} ${unit}，已选 ${count} ${unit}。本次未添加，请重新选择。`;
+      return;
+    }
     for (const file of picked) {
       const error = validateAssetFile(def, file);
-      if (error) return showMessage(error);
-      if (list.length >= max) return showMessage(`${def.label}最多 ${max} 个文件。`);
-      try { list.push({ name: file.name, dataUrl: await readAssetFile(file) }); }
-      catch { return showMessage(`读取 ${file.name} 失败。`); }
+      if (error) {
+        $('assetError').textContent = `${file.name}：${error}本次未添加。`;
+        return;
+      }
     }
-    assetFiles.set(def.role, list);
+    const added = picked.map(file => ({
+      name: file.name, file, previewUrl: def.kind === 'image' ? URL.createObjectURL(file) : null,
+    }));
+    assetFiles.set(def.role, [...list, ...added]);
+    $('assetError').textContent = '';
     renderAssetFiles(def, slot);
-    updateRatioLock();
   });
   slot.append(head, picker);
   if (minimaxModel()) {
@@ -503,22 +683,34 @@ function createAssetSlot(def, limits = defaultReferenceLimits) {
       if (!/^(https?:\/\/[^\s/]+(?:\/[^\s]*)?|mm_file:\/\/[\w-]+)$/.test(url)) return showMessage('请填写有效的素材地址。');
       const list = assetFiles.get(def.role) || [];
       if (list.length >= max) return showMessage(`${def.label}最多 ${max} 个。`);
-      assetFiles.set(def.role, [...list, { name: url, dataUrl: url }]);
+      assetFiles.set(def.role, [...list, { name: url, url }]);
       address.value = '';
       renderAssetFiles(def, slot);
-      updateRatioLock();
     };
     slot.append(address, add);
   }
   slot.append(files);
+  if (happywanImages) {
+    const urls = document.createElement('textarea');
+    urls.id = 'imageSources';
+    urls.setAttribute('aria-label', '参考图片地址');
+    urls.setAttribute('aria-describedby', 'assetError');
+    urls.placeholder = '也可粘贴公网或临时 OSS 图片地址，每行一个，排在本地图片之后';
+    urls.rows = 2;
+    urls.addEventListener('input', updateHappywanImages);
+    slot.append(urls);
+  }
   return slot;
 }
+function selectedModel() {
+  return modelSelect.value === 'custom' ? customModel.value.trim() : modelSelect.value;
+}
 function minimaxModel() {
-  const entry = findModel(providerStates, modelSelect.value, 'video');
+  const entry = findModel(providerStates, selectedModel(), 'video');
   return entry?.provider.protocol === 'minimax-v2' ? entry.model.model : null;
 }
 function isHappywan() {
-  return findModel(providerStates, modelSelect.value, 'video')?.provider.protocol === 'dashscope';
+  return videoProfile(providerStates, selectedModel()) === 'happywan';
 }
 function syncHappywanFields() {
   const active = isHappywan();
@@ -540,36 +732,50 @@ $('happywanMode').addEventListener('change', () => renderAssetArea('happywan'));
 function renderAssetArea(model) {
   syncHappywanFields();
   const capability = modelAssetCapability(model);
-  const key = minimaxModel() ? 'minimax-v2-' + model : isHappywan() ? 'happywan-' + $('happywanMode').value : model;
+  const happywan = isHappywan();
+  const mode = $('happywanMode').value;
+  $('assetHint').textContent = happywan ? happywanAssetHints[mode] : defaultAssetHint;
+  const key = minimaxModel() ? 'minimax-v2-' + model : happywan ? 'happywan-' + (mode === 'edit' ? 'reference' : mode) : model;
   if (key === assetCapabilityKey) return;
   assetCapabilityKey = key;
-  assetFiles.clear();
+  const imageSlot = happywan && mode !== 'extend' ? $('imageSources')?.closest('.asset-slot') : null;
+  for (const [role, files] of assetFiles) {
+    if (imageSlot && role === 'reference_image') continue;
+    for (const item of files) if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    assetFiles.delete(role);
+  }
   updateRatioLock();
   const grid = $('assetGrid');
   grid.replaceChildren();
-  if (!capability) return $('assetArea').classList.add('hidden');
+  $('assetError').textContent = '';
+  if (!capability) {
+    $('assetArea').classList.add('hidden');
+    updateVideoCost();
+    return;
+  }
   $('assetArea').classList.remove('hidden');
-  const limits = modelReferenceLimits(model);
+  const limits = modelReferenceLimits(model, minimaxModel());
   assetSlotDefs
     .filter((def) => {
-      if (!isHappywan()) return def.role.startsWith('reference_') ? capability.references : capability.frames;
-      const mode = $('happywanMode').value;
+      if (!happywan) return def.role.startsWith('reference_') ? capability.references : capability.frames;
       if (mode === 'extend') return def.role === 'reference_video';
-      return mode === 'auto' ? !def.role.startsWith('reference_') : def.role.startsWith('reference_');
+      return mode === 'auto' ? def.kind === 'image' : def.role.startsWith('reference_');
     })
-    .forEach((def) => grid.append(createAssetSlot(def, limits)));
+    .forEach((def) => grid.append(imageSlot && def.role === 'reference_image' ? imageSlot : createAssetSlot(def, limits)));
+  updateHappywanImages();
+  updateVideoCost();
 }
 modelSelect.addEventListener('change', () => {
   customModel.classList.toggle('hidden', modelSelect.value !== 'custom');
   if (modelSelect.value === 'custom') customModel.focus();
-  updateResolutionField(videoProfile(providerStates, modelSelect.value));
-  renderAssetArea(videoProfile(providerStates, modelSelect.value));
+  updateResolutionField(videoProfile(providerStates, selectedModel()));
+  renderAssetArea(videoProfile(providerStates, selectedModel()));
   updateDurationLimit();
 });
 customModel.addEventListener('input', () => {
+  updateResolutionField(videoProfile(providerStates, selectedModel()));
+  renderAssetArea(videoProfile(providerStates, selectedModel()));
   updateDurationLimit();
-  updateResolutionField(customModel.value.trim());
-  renderAssetArea(customModel.value.trim());
 });
 $('inspireButton').addEventListener('click', () => {
   promptInput.value = examples[exampleIndex++ % examples.length];
@@ -584,7 +790,7 @@ $('retryButton').addEventListener('click', () => {
 
 let providerStates = [];
 function showProviderStatus() {
-  const model = modelSelect.value === 'custom' ? customModel.value.trim() : modelSelect.value;
+  const model = selectedModel();
   const provider = findModel(providerStates, model, 'video')?.provider || providerStates.find(item => item.id === 'ait');
   if (!provider) {
     $('configDot').className = 'status-dot error';

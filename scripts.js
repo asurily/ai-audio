@@ -5,6 +5,7 @@ let history = [];
 let latest = null;
 let busy = false;
 let reviewing = false;
+let editingRound = false;
 const storageKey = accountStorageKey('scriptDiscussion');
 const targetModel = () => $('videoModel').value === 'custom' ? $('customVideoModel').value.trim() : $('videoModel').value;
 const errorMessage = (text = '') => { $('scriptError').textContent = text; $('scriptError').classList.toggle('hidden', !text); };
@@ -25,7 +26,7 @@ function durationLimit(reset = false) {
 }
 function persist() {
   try {
-    sessionStorage.setItem(storageKey, JSON.stringify({ history, latest, model: $('scriptModel').value, videoModel: targetModel(), duration: Number($('scriptDuration').value), draft: $('scriptInput').value }));
+    sessionStorage.setItem(storageKey, JSON.stringify({ history, latest, editingRound, model: $('scriptModel').value, videoModel: targetModel(), duration: Number($('scriptDuration').value), draft: $('scriptInput').value }));
   } catch { errorMessage('浏览器存储空间不足，讨论暂时无法保存。请复制脚本备份。'); }
 }
 function renderTemplates() {
@@ -57,7 +58,8 @@ function render() {
   $('scriptEmpty').classList.toggle('hidden', Boolean(latest));
   $('scriptOutput').classList.toggle('hidden', !latest);
   $('scriptBadge').textContent = latest ? `${latest.duration} 秒 · ${latest.shots.length} 个镜头` : '等待灵感';
-  $('sendScript').textContent = busy ? (reviewing ? '正在复核脚本…' : '正在编排镜头…') : history.length ? '✦ 继续讨论并更新脚本 ↗' : '✦ 生成分镜脚本 ↗';
+  $('continueHistory').classList.toggle('hidden', !editingRound);
+  $('sendScript').textContent = busy ? (reviewing ? '正在复核脚本…' : '正在编排镜头…') : editingRound ? '✦ 重新生成这一轮 ↗' : history.length ? '✦ 继续讨论并更新脚本 ↗' : '✦ 生成分镜脚本 ↗';
   if (!latest) return;
   $('scriptTitle').textContent = latest.title;
   $('scriptStyle').textContent = latest.style;
@@ -127,7 +129,7 @@ $('fixReview').addEventListener('click', () => {
 });
 function setBusy(value) {
   busy = value;
-  for (const id of ['sendScript', 'newDiscussion', 'scriptModel', 'videoModel', 'customVideoModel', 'scriptDuration', 'scriptInput', 'useScript', 'copyScript', 'reviewScript', 'fixReview']) $(id).disabled = value;
+  for (const id of ['sendScript', 'openHistory', 'continueHistory', 'newDiscussion', 'scriptModel', 'videoModel', 'customVideoModel', 'scriptDuration', 'scriptInput', 'useScript', 'copyScript', 'reviewScript', 'fixReview']) $(id).disabled = value;
   $('requestStatus').textContent = value ? (reviewing ? '正在复核脚本的台词与声音设计…' : '正在生成完整分镜，可能需要几分钟…') : '可继续提出修改要求，AI 会结合完整讨论更新脚本。';
   $('scriptOutput').setAttribute('aria-busy', String(value));
   render();
@@ -135,28 +137,107 @@ function setBusy(value) {
 $('videoModel').addEventListener('change', () => { durationLimit(true); persist(); });
 $('customVideoModel').addEventListener('input', () => { durationLimit(); persist(); });
 for (const id of ['scriptModel', 'scriptDuration', 'scriptInput']) $(id).addEventListener('input', persist);
-$('newDiscussion').addEventListener('click', () => { history = []; latest = null; $('scriptInput').value = ''; errorMessage(); persist(); render(); $('scriptInput').focus(); });
+$('newDiscussion').addEventListener('click', () => { editingRound = false; history = []; latest = null; $('scriptInput').value = ''; errorMessage(); persist(); render(); $('scriptInput').focus(); });
 $('scriptForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   if (busy) return;
   const draft = $('scriptInput').value.trim();
   if (!draft) return errorMessage('请先描述画面或输入本轮修改要求。');
   if (!targetModel()) return errorMessage('请输入目标视频模型 ID。');
-  if (history.length >= 40) return errorMessage('已达到 20 轮讨论，请复制脚本后开启新讨论。');
-  const user = { role: 'user', content: resolveTemplateMentions(draft, loadTemplates()), display: draft };
-  const request = { model: $('scriptModel').value, videoModel: targetModel(), duration: Number($('scriptDuration').value), messages: [...history, user].map(({ role, content }) => ({ role, content })) };
+  const previous = editingRound ? history.slice(0, -2) : history;
+  if (previous.length >= 40) return errorMessage('已达到 20 轮讨论，请复制脚本后开启新讨论。');
+  const restored = editingRound ? history.at(-2) : null;
+  const content = restored && draft === (restored.display || restored.content) ? restored.content : resolveTemplateMentions(draft, loadTemplates());
+  const user = { role: 'user', content, display: draft };
+  const request = { model: $('scriptModel').value, videoModel: targetModel(), duration: Number($('scriptDuration').value), messages: [...previous, user] };
   errorMessage(); setBusy(true);
   try {
     const response = await fetch('/api/scripts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request), signal: AbortSignal.timeout(190000) });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || '脚本生成失败，请重试。');
     latest = { ...result, scriptModel: request.model };
-    history.push(user, { role: 'assistant', content: JSON.stringify({ reply: result.reply, title: result.title, style: result.style, shots: result.shots }), display: result.reply });
+    history = [...previous, user, assistantMessage(result)];
+    editingRound = false;
+    if (result.historyWarning) errorMessage(result.historyWarning);
     $('scriptInput').value = ''; persist();
   } catch (error) {
     errorMessage(error.name === 'TimeoutError' ? '本轮生成超时，请重试。已保留输入和上一版脚本。' : error.message);
   } finally { setBusy(false); }
 });
+function assistantMessage({ reply, title, style, shots }) {
+  return { role: 'assistant', content: JSON.stringify({ reply, title, style, shots }), display: reply };
+}
+
+$('continueHistory').onclick = () => {
+  editingRound = false;
+  $('scriptInput').value = '';
+  persist(); render(); $('scriptInput').focus();
+};
+
+async function historyApi(suffix = '', options) {
+  const response = await fetch('/api/scripts/history' + suffix, options);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || '历史记录操作失败。');
+  return data;
+}
+
+async function restoreRound(id) {
+  if ($('scriptInput').value.trim() && !window.confirm('用这条历史记录替换当前输入内容？')) return;
+  const { messages, script } = await historyApi('/' + id);
+  latest = script;
+  history = [...messages, assistantMessage(script)];
+  editingRound = true;
+  $('scriptModel').value = script.scriptModel;
+  $('videoModel').value = findModel(catalog, script.videoModel, 'video')?.model.id || 'custom';
+  $('customVideoModel').value = script.videoModel;
+  durationLimit();
+  $('scriptDuration').value = script.duration;
+  $('scriptInput').value = messages.at(-1).display || messages.at(-1).content;
+  updateProviderStatus();
+  errorMessage($('scriptModel').value && $('videoModel').value ? '' : '原模型已不可用，请选择可用模型再生成。');
+  persist(); render(); $('historyDialog').close();
+  $('requestStatus').textContent = '已回填这轮输入和分镜。可修改后重新生成，或基于这版继续讨论。';
+  $('scriptInput').focus();
+}
+
+function historyRow(item) {
+  const row = document.createElement('div'); row.className = 'history-row';
+  const restore = document.createElement('button'); restore.className = 'history-restore';
+  restore.title = '回填这一轮脚本';
+  for (const [tag, text] of [['strong', item.title], ['span', item.input], ['small', new Date(item.createdAt).toLocaleString('zh-CN') + ' · 第 ' + item.round + ' 轮 · ' + item.duration + ' 秒']]) {
+    const node = document.createElement(tag); node.textContent = text; restore.append(node);
+  }
+  restore.onclick = () => historyAction(() => restoreRound(item.id));
+  const remove = document.createElement('button'); remove.className = 'quiet-button'; remove.textContent = '删除';
+  remove.onclick = () => historyAction(async () => {
+    if (!window.confirm('删除《' + item.title + '》的这次生成记录？')) return;
+    await historyApi('/' + item.id, { method: 'DELETE' });
+    row.remove();
+    $('historyNotice').textContent = $('historyItems').childElementCount ? '已删除这条记录。' : '暂无脚本历史。';
+  });
+  row.append(restore, remove); return row;
+}
+
+let loadingHistory = false;
+async function historyAction(action) {
+  if (loadingHistory) return;
+  loadingHistory = true;
+  $('closeHistory').disabled = true;
+  try { await action(); }
+  catch (error) { $('historyNotice').textContent = error.message; }
+  finally { loadingHistory = false; $('closeHistory').disabled = false; }
+}
+$('historyDialog').addEventListener('cancel', event => { if (loadingHistory) event.preventDefault(); });
+$('closeHistory').onclick = () => $('historyDialog').close();
+$('openHistory').onclick = () => historyAction(async () => {
+  $('historyItems').replaceChildren();
+  $('historyNotice').textContent = '正在读取…';
+  $('historyDialog').showModal();
+  const { items } = await historyApi();
+  $('historyItems').replaceChildren(...items.map(historyRow));
+  $('historyNotice').textContent = items.length ? '点击记录回填输入、生成设置和分镜。' : '暂无脚本历史。';
+});
+
 $('copyScript').addEventListener('click', async () => {
   if (!latest) return;
   try { await navigator.clipboard.writeText(latest.prompt); $('requestStatus').textContent = '已复制完整脚本。'; }
@@ -176,6 +257,7 @@ try {
     if (saved.latest && Array.isArray(saved.latest.shots) && typeof saved.latest.prompt === 'string') latest = saved.latest;
     if (findModel(catalog, saved.model, 'script')) $('scriptModel').value = saved.model;
     if (typeof saved.videoModel === 'string') { $('videoModel').value = findModel(catalog, saved.videoModel, 'video')?.model.id || 'custom'; $('customVideoModel').value = saved.videoModel; }
+    editingRound = Boolean(saved.editingRound && latest && history.length >= 2);
     if (Number.isInteger(saved.duration)) $('scriptDuration').value = saved.duration;
     if (typeof saved.draft === 'string') $('scriptInput').value = saved.draft;
   }

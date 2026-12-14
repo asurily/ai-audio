@@ -37,4 +37,30 @@
 .duration-marks{margin-right:87px}
 
 #happywanSettings { display: grid; gap: 8px; }
-#videoSources { width: 100%; resize: vertical; padding: 8px; background: #16161b; color: inherit; border: 1px solid #4a404d; border-radius: 6px; }
+.video-cost { margin-bottom: 14px; padding: 12px 14px; border: 1px solid #3d3443; border-radius: 9px; background: #1b1a22; }
+.video-cost-summary { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 12px; }
+.video-cost output { color: #efbad9; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
+.video-cost p, .video-cost label { color: #a8a4b0; font-size: 11px; line-height: 1.55; }
+.video-cost p { margin: 5px 0 0; }
+.video-cost a { color: #e4b0d2; text-decoration: underline; white-space: nowrap; }
+.video-cost label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.video-cost input { width: 92px; padding: 5px 8px; color: #f6f4f5; background: #14151a; border: 1px solid #554354; border-radius: 5px; }
+#videoSources, #imageSources { display: block; width: 100%; resize: vertical; padding: 8px; background: #16161b; color: inherit; border: 1px solid #4a404d; border-radius: 6px; font-size: 11px; line-height: 1.5; }
+#videoSources::placeholder, #imageSources::placeholder { color: #a39ca8; }
+#assetError:empty { display: none; }
+.asset-grid:has(.happywan-images) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 420px) {
+  .asset-grid:has(#videoSources) { grid-template-columns: 1fr; }
+}
+.happywan-images { grid-column: 1 / -1; order: -1; }
+#referenceImageCount { color: #e4b0d2; font-size: 11px; font-variant-numeric: tabular-nums; }
+#imageSources { margin-top: 8px; }
+#imageSources[aria-invalid=true] { border-color: #e994a2; }
+.happywan-images .asset-files { display: grid; grid-template-columns: repeat(auto-fill, minmax(55px, 1fr)); max-height: 216px; overflow-y: auto; }
+.happywan-images .asset-files:empty { display: none; }
+.happywan-images .asset-file { position: relative; padding: 0; overflow: hidden; aspect-ratio: 1; }
+.happywan-images .asset-file img { width: 100%; height: 100%; }
+.happywan-images .asset-file i, .happywan-images .asset-file button { position: absolute; background: #14151ac9; color: white; }
+.happywan-images .asset-file i { left: 0; bottom: 0; border-radius: 0 5px 0 0; padding: 2px 5px; }
+.happywan-images .asset-file button { top: 2px; right: 2px; border-radius: 50%; width: 21px; height: 21px; font-size: 16px; }
+.happywan-images .asset-file button:hover { background: #814465; }
