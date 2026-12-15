@@ -1,0 +1,4 @@
+interface:
+  display_name: "映刻视频创作"
+  short_description: "使用映刻生成和复核分镜、提交视频生成任务并下载成片"
+  default_prompt: "使用 $yingke 查看可用的视频模型和脚本模型。"

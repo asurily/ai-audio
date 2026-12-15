@@ -14,9 +14,9 @@ cp .env.example .env
 npm run dev
 ```
 
-打开 <http://localhost:3002>。生产环境可用 `npm start`。模型服务商管理页位于 `/providers`。可新增和编辑服务商名称、服务地址、接口协议与 API Key，再在对应服务商下添加视频或脚本模型，填写上游模型 ID 和显示名称。视频生成与脚本生成按服务商列出已保存的模型。AIT 默认读取环境配置，可在页面更新密钥。接入千问 HappyWan 时，在「千问 AI 平台」填写 API Key，服务地址预设为 `https://maas.qianwenaiapi.com`。生成页可选标准版或 Prime 优速版。页面配置保存在服务端 `.data/providers.json`，读取配置时仅返回地址和配置状态。
+按示例配置打开 <http://localhost:3000>，未设置 PORT 时使用 3002。生产环境可用 `npm start`。模型服务商管理页位于 `/providers`。可新增和编辑服务商名称、服务地址、接口协议与 API Key，再在对应服务商下添加视频或脚本模型，填写上游模型 ID 和显示名称。视频生成与脚本生成按服务商列出已保存的模型。AIT 默认读取环境配置，可在页面更新密钥。接入千问 HappyWan 时，在「千问 AI 平台」填写 API Key，服务地址预设为 `https://maas.qianwenaiapi.com`。生成页可选标准版或 Prime 优速版。页面配置保存在服务端 `.data/providers.json`，读取配置时仅返回地址和配置状态。
 
-任务管理页位于 <http://localhost:3002/admin>。任务记录保存在 `.data/video-tasks.json`，管理页每 20 秒刷新未完成任务的状态。
+任务管理页位于 <http://localhost:3000/admin>。任务记录保存在 `.data/video-tasks.json`，管理页每 20 秒刷新未完成任务的状态。
 
 HappyWan 支持文生视频、首尾帧、参考生成、编辑和延长。参考视频通过公网或临时 OSS 地址提交。编辑使用自适应比例和智能时长，延长仅接受参考视频。任务和下载链接有效期为 24 小时，请在有效期内保存成片。[创建任务](https://platform.qianwenai.com/docs/api-reference/video-generation/happywan-video/create-task) · [查询结果](https://platform.qianwenai.com/docs/api-reference/video-generation/happywan-video/query-result)
 
@@ -48,10 +48,47 @@ HappyWan 支持文生视频、首尾帧、参考生成、编辑和延长。参�
 - 可开启画面字幕，并填写指定字幕；留空时会要求模型根据旁白生成中文字幕。字幕通过提示词交给视频模型生成，效果取决于模型的文字渲染能力。
 - 可在浏览器中保存主体模板，通过 `@模板名` 在画面描述中引用。生成时会自动展开固定形象描述，并要求模型在所有镜头中保持主体特征一致。
 - 首次提交后快速查询一次任务状态，之后每 60 秒查询一次；刷新页面后会继续查询当前任务。上游若未返回失败原因，页面会显示任务 ID 供排查。
-# ai-audio
-# ai-audio
-# ai-audio
-# ai-audio
+## yingke 命令行与 Codex
+
+在项目根目录执行一次以下命令。全局链接跟随当前 Node.js 安装，修改源码后直接生效。也可以用 `node cli/index.mjs` 替代 `yingke`。
+
+```bash
+npm link --offline --ignore-scripts --no-audit --no-fund
+mkdir -p "${CODEX_HOME:-$HOME/.codex}/skills"
+ln -s "$PWD/skills/yingke" "${CODEX_HOME:-$HOME/.codex}/skills/yingke"
+```
+
+工作台需保持运行。CLI 按 `--url`、环境变量 `YINGKE_URL`、本项目 .env 的 PORT 选择服务，未设置时连接 localhost:3002。若启动服务时临时改了端口，请设置 `YINGKE_URL`。远程服务需要 HTTPS。CLI 只取项目配置中的端口，不加载模型密钥到环境变量。
+
+```bash
+yingke login
+yingke models --json
+yingke --help
+```
+
+登录密码在终端隐藏输入。自动化可将密码通过管道传给 `yingke login --username 用户名 --password-stdin`。会话按服务地址保存在 `~/.yingke/`，文件权限为 0600，最长有效 12 小时。服务重启或会话过期后需重新登录，退出使用 `yingke logout`。在新 Codex 会话中可输入「用 $yingke 列出可用模型」。
+
+### 生成和下载
+
+以下命令会使用已配置的模型，生成和 AI 复核可能产生费用。请按 `models` 中 configured 为 true 的服务商选择模型 id。省略模型时使用列表中首个已配置的对应模型。
+
+```bash
+yingke script create --prompt "海面日出，帆船缓慢驶过" --duration 10 --json > draft.json
+yingke script review draft.json --json
+yingke video create --script draft.json --ratio 16:9 --json
+```
+
+直接生成视频也可以使用以下命令。去掉 `--image` 即为文生视频。参考素材使用可重复的 `--reference-image`、`--reference-video`、`--reference-audio`，不能与首尾帧混用。CLI 不读取浏览器中的主体模板，请写出完整描述。
+
+```bash
+yingke video create --model Doubao-Seedance-2.5 --image ./frame.jpg --prompt "镜头缓慢推近" --duration 5 --json
+yingke video list
+id=替换为创建结果中的id
+yingke video status "$id"
+yingke video wait "$id" --interval 60 --timeout 1800 && yingke video download "$id" -o ./output.mp4
+```
+
+等待超时只结束本地轮询，保留原任务 ID 即可继续。提交后连接中断时先核对共享任务列表，避免重复计费。下载不会覆盖已有文件。所有命令支持 `--json`，退出码 0 表示命令成功（提交成功仍需等待成片），1 表示命令错误（stderr），2 表示任务失败或取消（stdout）。
 
 ## 脚本生成
 
